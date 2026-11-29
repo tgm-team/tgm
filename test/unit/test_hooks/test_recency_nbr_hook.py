@@ -1105,3 +1105,34 @@ def test_hook_tgb_parity_same_timestamp_edges():
     # Parity: the same-timestamp edge in the current batch is visible
     parity_nbrs = set(_run(parity_hook).tolist())
     assert parity_nbrs == {1, 2}
+
+
+def test_hook_save_and_load_state(basic_sample_graph):
+    dg = DGraph(basic_sample_graph)
+    hook = RecencyNeighborHook(
+        num_nbrs=[1],
+        num_nodes=dg.num_nodes,
+        seed_nodes_keys=['edge_src', 'edge_dst'],
+        seed_times_keys=['edge_time', 'edge_time'],
+    )
+    hook(dg, dg.materialize())
+    assert hook._need_to_initialize_nbr_feats is False
+    saved = hook.state_dict
+
+    hook(dg, dg.materialize())
+
+    restored = RecencyNeighborHook(
+        num_nbrs=[1],
+        num_nodes=dg.num_nodes,
+        seed_nodes_keys=['edge_src', 'edge_dst'],
+        seed_times_keys=['edge_time', 'edge_time'],
+    )
+    restored.load_state(saved)
+    assert restored._need_to_initialize_nbr_feats is False
+    assert restored._edge_x_dim == hook._edge_x_dim
+    restored(dg, dg.materialize())
+
+    assert torch.equal(restored._nbr_ids, hook._nbr_ids)
+    assert torch.equal(restored._nbr_times, hook._nbr_times)
+    assert torch.equal(restored._write_pos, hook._write_pos)
+    assert torch.equal(restored._nbr_feats, hook._nbr_feats)

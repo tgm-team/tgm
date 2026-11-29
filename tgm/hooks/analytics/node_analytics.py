@@ -1,4 +1,4 @@
-from typing import Dict, Set
+from typing import Any, Dict, Set
 
 import torch
 from torch import Tensor
@@ -234,6 +234,24 @@ class NodeAnalyticsHook(StatefulHook):
         self._all_neighbors = {int(node): set() for node in self.tracked_nodes.tolist()}
         self._engagement_sum.clear()
         self._seen_edges.clear()
+
+    _STATE_ATTRIBUTES = [
+        '_first_seen',
+        '_last_seen',
+        '_appearances',
+        '_total_timesteps',
+        '_node_timesteps',
+        '_all_neighbors',
+        '_engagement_sum',
+        '_seen_edges',
+    ]
+
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        return self._build_state(attributes=self._STATE_ATTRIBUTES)
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        self._load_state_from_attributes(state, attributes=self._STATE_ATTRIBUTES)
 
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         """Compute node-centric statistics for tracked nodes in the batch."""

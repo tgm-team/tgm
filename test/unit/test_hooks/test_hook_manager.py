@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -53,11 +54,15 @@ class MockHookRequiresWoof(StatelessHook):
 
 
 class MockHookWithState(StatefulHook):
+    _STATE_ATTRIBUTES = ['_count', '_mapping']
+
     def __init__(self, id: str = None) -> None:
         super().__init__()
         self._id = id
         self.has_state = True
         self.x = 0
+        self._count = 0
+        self._mapping: dict = {}
 
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         batch.edge_time *= 2
@@ -65,6 +70,13 @@ class MockHookWithState(StatefulHook):
 
     def reset_state(self) -> None:
         self.x = 1
+
+    @property
+    def state_dict(self) -> dict:
+        return self._build_state(attributes=self._STATE_ATTRIBUTES)
+
+    def load_state(self, state: dict) -> None:
+        self._load_state_from_attributes(state, attributes=self._STATE_ATTRIBUTES)
 
 
 # class ProducesFooHook(StatelessHook):
@@ -535,6 +547,93 @@ def test_error_suggests_doc_match():
             UnresolvableHookDependenciesError, match='DocumentedNeighbourHook'
         ):
             hm.validate_requirement(encoder, key='train')
+
+
+def test_save_and_load_state(tmp_path):
+    hm = HookManager(keys=['train', 'val'])
+    shared = MockHookWithState(id='shared')
+    train_hook = MockHookWithState(id='train')
+    shared._count = 7
+    shared._mapping = {'b': {3}}
+    train_hook._count = 2
+    hm.register_shared(shared)
+    hm.register_shared(MockHook())
+    hm.register('train', train_hook)
+    hm.register('val', MockHook())
+    hm.resolve_hooks()
+
+    path = tmp_path / 'hooks.pt'
+    hm.save_state(str(path))
+    payload = torch.load(path, weights_only=False)
+    assert set(payload['shared']) == {'MockHookWithState_shared'}
+    assert set(payload['keys']['train']) == {'MockHookWithState_train'}
+    assert payload['keys']['val'] == {}
+
+    restored = HookManager(keys=['train', 'val'])
+    restored_train = MockHookWithState(id='train')
+    restored_shared = MockHookWithState(id='shared')
+    restored.register('train', restored_train)
+    restored.register_shared(restored_shared)
+    restored.register_shared(MockHook())
+    restored.register('val', MockHook())
+    restored.load_state(str(path))
+
+    assert restored_shared._count == 7
+    assert restored_shared._mapping == {'b': {3}}
+    assert restored_train._count == 2
+
+
+def test_save_state_keeps_user_key_named_shared(tmp_path):
+    hm = HookManager(keys=['shared'])
+    hm.register_shared(MockHookWithState(id='s'))
+    hm.register('shared', MockHookWithState(id='k'))
+
+    path = tmp_path / 'hooks.pt'
+    hm.save_state(str(path))
+    payload = torch.load(path, weights_only=False)
+    assert set(payload['shared']) == {'MockHookWithState_s'}
+    assert set(payload['keys']['shared']) == {'MockHookWithState_k'}
+
+
+def test_save_state_rejects_duplicate_stateful_names(tmp_path):
+    hm = HookManager(keys=['train'])
+    hm.register('train', MockHookWithState())
+    hm.register('train', MockHookWithState())
+    with pytest.raises(ValueError, match='unique'):
+        hm.save_state(str(tmp_path / 'hooks.pt'))
+
+
+def test_load_state_rejects_mismatched_hooks(tmp_path):
+    hm = HookManager(keys=['train'])
+    hm.register_shared(MockHookWithState(id='shared'))
+    path = tmp_path / 'hooks.pt'
+    hm.save_state(str(path))
+
+    other = HookManager(keys=['train'])
+    other.register_shared(MockHookWithState(id='other'))
+    with pytest.raises(KeyError, match='shared hooks'):
+        other.load_state(str(path))
+
+
+def test_duplicate_stateful_hook_warns(caplog):
+    hm = HookManager(keys=['train'])
+    with caplog.at_level(logging.WARNING, logger='tgm.hooks.hook_manager'):
+        hm.register_shared(MockHookWithState())
+        hm.register_shared(MockHookWithState())
+        hm.register('train', MockHookWithState(id='a'))
+        hm.register('train', MockHookWithState(id='a'))
+    assert 'already registered' in caplog.text
+    assert "key 'train'" in caplog.text
+
+
+def test_duplicate_stateless_hook_does_not_warn(caplog):
+    hm = HookManager(keys=['train'])
+    with caplog.at_level(logging.WARNING, logger='tgm.hooks.hook_manager'):
+        hm.register_shared(MockHook())
+        hm.register_shared(MockHook())
+        hm.register('train', MockHook())
+        hm.register('train', MockHook())
+    assert 'already registered' not in caplog.text
 
 
 def test_error_reports_no_match_for_completely_unknown_requirement():

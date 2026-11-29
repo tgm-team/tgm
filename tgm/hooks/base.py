@@ -4,6 +4,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, List, Protocol, Set, runtime_checkable
 
+import numpy as np
+import torch
+
 from tgm import DGBatch, DGraph
 
 
@@ -22,6 +25,11 @@ class DGHook(Protocol):
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch: ...
 
     def reset_state(self) -> None: ...
+
+    @property
+    def state_dict(self) -> dict[str, Any]: ...
+
+    def load_state(self, state: dict[str, Any]) -> None: ...
 
 
 @dataclass(eq=False)
@@ -74,6 +82,87 @@ class BaseDGHook(ABC):
         if self._id:
             name = f'{name}_{self._id}'
         setattr(batch, name, value)
+
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        """Snapshot of the hook's internal state.
+
+        Tensors are detached and cloned to CPU, and containers (dict, set, list, tuple,
+        numpy array) are deep-copied, so the snapshot is independent of the live hook.
+        Stateless hooks return an empty dict.
+
+        Returns:
+            dict[str, Any]: Mapping from state attribute name to its copied value.
+        """
+        return {}
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        """Restore the hook's internal state from a snapshot produced by `state_dict`.
+
+        Tensors are moved to the device the hook currently uses. The hook must be
+        constructed with the same configuration (e.g. `num_nodes`) as the one that
+        produced the snapshot. No-op for stateless hooks.
+
+        Args:
+            state (dict[str, Any]): Snapshot previously returned by `state_dict`.
+
+        Raises:
+            KeyError: If `state` is missing an attribute required by the hook.
+        """
+
+    def _build_state(self, attributes: List[str]) -> dict[str, Any]:
+        def _materialize_value(value: Any) -> Any:
+            if isinstance(value, torch.Tensor):
+                return value.detach().cpu().clone()
+            if isinstance(value, np.ndarray):
+                return value.copy()
+            if isinstance(value, dict):
+                return {k: _materialize_value(v) for k, v in value.items()}
+            if isinstance(value, set):
+                return {_materialize_value(v) for v in value}
+            if isinstance(value, tuple):
+                return tuple(_materialize_value(v) for v in value)
+            if isinstance(value, list):
+                return [_materialize_value(v) for v in value]
+            return value
+
+        state = {}
+        for attr in attributes:
+            value = getattr(self, attr)
+            state[attr] = _materialize_value(value)
+        return state
+
+    def _load_state_from_attributes(
+        self, state: dict[str, Any], attributes: List[str]
+    ) -> None:
+        def _read_state_value(value: Any, device: torch.device) -> Any:
+            if isinstance(value, torch.Tensor):
+                return value.detach().to(device).clone()
+            if isinstance(value, np.ndarray):
+                return value.copy()
+            if isinstance(value, dict):
+                return {k: _read_state_value(v, device) for k, v in value.items()}
+            if isinstance(value, set):
+                return {_read_state_value(v, device) for v in value}
+            if isinstance(value, tuple):
+                return tuple(_read_state_value(v, device) for v in value)
+            if isinstance(value, list):
+                return [_read_state_value(v, device) for v in value]
+            return value
+
+        missing = [attr for attr in attributes if attr not in state]
+        if missing:
+            raise KeyError(
+                f'Invalid state for {self!r}: missing attributes {missing} in saved state'
+            )
+
+        for attr in attributes:
+            current = getattr(self, attr, None)
+            if isinstance(current, torch.Tensor):
+                device = current.device
+            else:
+                device = getattr(self, '_device', torch.device('cpu'))
+            setattr(self, attr, _read_state_value(state[attr], device))
 
 
 class StatelessHook(BaseDGHook):

@@ -359,6 +359,42 @@ def test_node_type_sampling_dependencies():
     assert hook_with_id.produces == {'neg_foo', 'neg_time_foo', 'valid_neg_mask_foo'}
 
 
+def test_hst_save_and_load_state(data_test_hst_sampling):
+    dg = DGraph(data_test_hst_sampling)
+    sampler = HistoricalNegativeEdgeSamplerHook()
+    empty = sampler.state_dict
+    assert empty['_memory'] is None
+    assert empty['_count'] == 0
+
+    sampler(dg, dg.materialize())
+    saved = sampler.state_dict
+    memory = sampler._memory.clone()
+    count = sampler._count
+
+    sampler.reset_state()
+    sampler.load_state(saved)
+    assert sampler._count == count
+    assert torch.equal(sampler._memory, memory)
+
+    fresh = HistoricalNegativeEdgeSamplerHook()
+    fresh.load_state(empty)
+    assert fresh._memory is None
+    assert fresh._count == 0
+
+
+def test_node_type_save_and_load_state(data_test_node_type_sampling):
+    dg = DGraph(data_test_node_type_sampling)
+    sampler = NodeTypeNegativeSamplerHook(num_nodes=dg.num_nodes)
+    sampler(dg, dg.materialize())
+    saved = sampler.state_dict
+    memory = sampler._memory.clone()
+
+    sampler.reset_state()
+    assert sampler._memory is None
+    sampler.load_state(saved)
+    assert torch.equal(sampler._memory, memory)
+
+
 def test_node_type_sampling_bad_init():
     """Hook should raise ValueError when num_nodes <= 0."""
     with pytest.raises(ValueError, match='num_nodes must be a positive integer'):

@@ -115,3 +115,16 @@ def test_move_device_seen_nodes_track_hook():
 def test_seen_nodes_track_hook_bad_init():
     with pytest.raises(ValueError):
         EdgeEventsSeenNodesTrackHook(-1)
+
+
+def test_save_and_load_state(dg):
+    hook = EdgeEventsSeenNodesTrackHook(6)
+    hook(dg, dg.materialize())
+    assert hook._seen_mask.any()
+    saved = hook.state_dict
+    mask = hook._seen_mask.clone()
+
+    hook.reset_state()
+    assert not hook._seen_mask.any()
+    hook.load_state(saved)
+    assert torch.equal(hook._seen_mask, mask)

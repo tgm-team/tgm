@@ -456,6 +456,28 @@ def test_node_analytics_hook_multiple_batches_neighbor_accumulation(simple_dgrap
     assert batch4.node_stats[0]['new_neighbors'] > 0
 
 
+def test_node_analytics_hook_save_and_load_state(simple_dgraph):
+    """Saved statistics survive a reset when loaded back."""
+    tracked_nodes = torch.tensor([0, 1])
+    hook = NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5)
+    batch = simple_dgraph.slice_events(0, 4).materialize()
+    hook(simple_dgraph, batch)
+    assert hook._seen_edges
+
+    saved = hook.state_dict
+    seen_edges = set(hook._seen_edges)
+    first_seen = dict(hook._first_seen)
+    neighbors = {node: set(nbrs) for node, nbrs in hook._all_neighbors.items()}
+
+    hook.reset_state()
+    assert hook._seen_edges == set()
+    hook.load_state(saved)
+    assert hook._seen_edges == seen_edges
+    assert hook._first_seen == first_seen
+    assert hook._all_neighbors == neighbors
+    assert hook._appearances == saved['_appearances']
+
+
 def test_hook_with_id(simple_dgraph):
     tracked_nodes = torch.tensor([0])
     hook = NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5, id='foo')
