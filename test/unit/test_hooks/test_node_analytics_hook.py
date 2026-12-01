@@ -456,26 +456,26 @@ def test_node_analytics_hook_multiple_batches_neighbor_accumulation(simple_dgrap
     assert batch4.node_stats[0]['new_neighbors'] > 0
 
 
-def test_node_analytics_hook_save_and_load_state(simple_dgraph):
-    """Saved statistics survive a reset when loaded back."""
-    tracked_nodes = torch.tensor([0, 1])
-    hook = NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5)
-    batch = simple_dgraph.slice_events(0, 4).materialize()
-    hook(simple_dgraph, batch)
-    assert hook._seen_edges
+def test_loaded_state_matches_call_output(simple_dgraph):
+    """A fresh hook loaded with state A reports the same statistics as the original."""
+    tracked_nodes = torch.tensor([0, 1, 2])
 
-    saved = hook.state_dict
-    seen_edges = set(hook._seen_edges)
-    first_seen = dict(hook._first_seen)
-    neighbors = {node: set(nbrs) for node, nbrs in hook._all_neighbors.items()}
+    def _hook() -> NodeAnalyticsHook:
+        return NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5)
 
-    hook.reset_state()
-    assert hook._seen_edges == set()
-    hook.load_state(saved)
-    assert hook._seen_edges == seen_edges
-    assert hook._first_seen == first_seen
-    assert hook._all_neighbors == neighbors
-    assert hook._appearances == saved['_appearances']
+    hook_x = _hook()
+    hook_x(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
+
+    out_x = hook_x(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    out_y = hook_y(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+
+    assert out_x.node_stats == out_y.node_stats
+    assert out_x.node_macro_stats == out_y.node_macro_stats
+    assert out_x.edge_stats == out_y.edge_stats
+    assert out_x.edge_stats['new_edge_count'] == 0
 
 
 def test_hook_with_id(simple_dgraph):

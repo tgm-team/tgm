@@ -359,40 +359,48 @@ def test_node_type_sampling_dependencies():
     assert hook_with_id.produces == {'neg_foo', 'neg_time_foo', 'valid_neg_mask_foo'}
 
 
-def test_hst_save_and_load_state(data_test_hst_sampling):
+def _assert_same_negative_output(left: DGBatch, right: DGBatch) -> None:
+    assert torch.equal(left.neg, right.neg)
+    assert torch.equal(left.neg_time, right.neg_time)
+    assert torch.equal(left.valid_neg_mask, right.valid_neg_mask)
+
+
+def test_loaded_state_matches_historical_call_output(data_test_hst_sampling):
     dg = DGraph(data_test_hst_sampling)
-    sampler = HistoricalNegativeEdgeSamplerHook()
-    empty = sampler.state_dict
-    assert empty['_memory'] is None
-    assert empty['_count'] == 0
+    hook_x = HistoricalNegativeEdgeSamplerHook()
+    hook_x(dg, dg.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
 
-    sampler(dg, dg.materialize())
-    saved = sampler.state_dict
-    memory = sampler._memory.clone()
-    count = sampler._count
+    torch.manual_seed(0)
+    out_x = hook_x(dg, dg.slice_events(4, 8).materialize())
+    hook_y = HistoricalNegativeEdgeSamplerHook()
+    hook_y.load_state(state_a)
+    torch.manual_seed(0)
+    out_y = hook_y(dg, dg.slice_events(4, 8).materialize())
 
-    sampler.reset_state()
-    sampler.load_state(saved)
-    assert sampler._count == count
-    assert torch.equal(sampler._memory, memory)
-
-    fresh = HistoricalNegativeEdgeSamplerHook()
-    fresh.load_state(empty)
-    assert fresh._memory is None
-    assert fresh._count == 0
+    _assert_same_negative_output(out_x, out_y)
+    assert out_x.valid_neg_mask.any()
 
 
-def test_node_type_save_and_load_state(data_test_node_type_sampling):
+def test_loaded_state_matches_node_type_call_output(data_test_node_type_sampling):
     dg = DGraph(data_test_node_type_sampling)
-    sampler = NodeTypeNegativeSamplerHook(num_nodes=dg.num_nodes)
-    sampler(dg, dg.materialize())
-    saved = sampler.state_dict
-    memory = sampler._memory.clone()
 
-    sampler.reset_state()
-    assert sampler._memory is None
-    sampler.load_state(saved)
-    assert torch.equal(sampler._memory, memory)
+    def _hook() -> NodeTypeNegativeSamplerHook:
+        return NodeTypeNegativeSamplerHook(num_nodes=dg.num_nodes)
+
+    hook_x = _hook()
+    hook_x(dg, dg.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
+
+    torch.manual_seed(0)
+    out_x = hook_x(dg, dg.slice_events(4, 8).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    torch.manual_seed(0)
+    out_y = hook_y(dg, dg.slice_events(4, 8).materialize())
+
+    _assert_same_negative_output(out_x, out_y)
+    assert out_x.valid_neg_mask.any()
 
 
 def test_node_type_sampling_bad_init():

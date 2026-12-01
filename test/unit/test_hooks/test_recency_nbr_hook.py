@@ -1107,32 +1107,39 @@ def test_hook_tgb_parity_same_timestamp_edges():
     assert parity_nbrs == {1, 2}
 
 
-def test_hook_save_and_load_state(basic_sample_graph):
+def _assert_same_hook_output(left: DGBatch, right: DGBatch, produces: set) -> None:
+    def _equal(a, b) -> bool:
+        if isinstance(a, torch.Tensor):
+            return torch.equal(a, b)
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(_equal(a[key], b[key]) for key in a)
+        if isinstance(a, (list, tuple)):
+            return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b))
+        return a == b
+
+    for name in produces:
+        assert _equal(getattr(left, name), getattr(right, name)), name
+
+
+def test_loaded_state_matches_call_output(basic_sample_graph):
     dg = DGraph(basic_sample_graph)
-    hook = RecencyNeighborHook(
-        num_nbrs=[1],
-        num_nodes=dg.num_nodes,
-        seed_nodes_keys=['edge_src', 'edge_dst'],
-        seed_times_keys=['edge_time', 'edge_time'],
-    )
-    hook(dg, dg.materialize())
-    assert hook._need_to_initialize_nbr_feats is False
-    saved = hook.state_dict
 
-    hook(dg, dg.materialize())
+    def _hook() -> RecencyNeighborHook:
+        return RecencyNeighborHook(
+            num_nbrs=[1],
+            num_nodes=dg.num_nodes,
+            seed_nodes_keys=['edge_src', 'edge_dst'],
+            seed_times_keys=['edge_time', 'edge_time'],
+        )
 
-    restored = RecencyNeighborHook(
-        num_nbrs=[1],
-        num_nodes=dg.num_nodes,
-        seed_nodes_keys=['edge_src', 'edge_dst'],
-        seed_times_keys=['edge_time', 'edge_time'],
-    )
-    restored.load_state(saved)
-    assert restored._need_to_initialize_nbr_feats is False
-    assert restored._edge_x_dim == hook._edge_x_dim
-    restored(dg, dg.materialize())
+    hook_x = _hook()
+    hook_x(dg, dg.slice_events(0, 2).materialize())
+    state_a = hook_x.state_dict
 
-    assert torch.equal(restored._nbr_ids, hook._nbr_ids)
-    assert torch.equal(restored._nbr_times, hook._nbr_times)
-    assert torch.equal(restored._write_pos, hook._write_pos)
-    assert torch.equal(restored._nbr_feats, hook._nbr_feats)
+    out_x = hook_x(dg, dg.slice_events(2, 4).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    out_y = hook_y(dg, dg.slice_events(2, 4).materialize())
+
+    _assert_same_hook_output(out_x, out_y, hook_x.produces)
+    assert (out_x.nbr_nids[0] != PADDED_NODE_ID).any()
