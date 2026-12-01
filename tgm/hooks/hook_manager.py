@@ -7,13 +7,15 @@ from collections import defaultdict, deque
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Set
 
+import torch
+
 from tgm import DGBatch, DGraph
 from tgm.exceptions import (
     BadEncoderProtocolError,
     BadHookProtocolError,
     UnresolvableHookDependenciesError,
 )
-from tgm.hooks import DGHook
+from tgm.hooks import DGHook, StatefulHook
 from tgm.hooks.registry import list_hooks
 from tgm.nn import EncoderModule
 from tgm.util.logging import _get_logger, log_latency
@@ -59,7 +61,9 @@ class HookManager:
 
         self._dirty: Dict[str, bool] = {k: False for k in keys}
         self._key_to_hooks: Dict[str, List[DGHook]] = {k: [] for k in keys}
+        self._key_to_hooks_name: Dict[str, List[str]] = {k: [] for k in keys}
         self._shared_hooks: List[DGHook] = []
+        self._shared_hooks_name: List[str] = []
         self._active_key: str | None = None
         self._registered_key = keys
 
@@ -100,6 +104,16 @@ class HookManager:
         self._ensure_valid_hook(hook)
         self._ensure_no_active_key()
         self._shared_hooks.append(hook)
+        if isinstance(hook, StatefulHook) and repr(hook) in self._shared_hooks_name:
+            logger.warning(
+                "A stateful shared hook named '%s' is already registered. "
+                'HookManager.save_state() and load_state() identify hooks by name, '
+                'so they will raise an error. Pass a unique `id` when constructing '
+                "each hook, e.g. %s(..., id='a').",
+                repr(hook),
+                hook.__class__.__name__,
+            )
+        self._shared_hooks_name.append(repr(hook))
         for k in self._dirty:  # Mark all keys as 'dirty'
             self._dirty[k] = True
         logger.debug('Registered shared hook: %s', hook.__class__.__name__)
@@ -120,6 +134,20 @@ class HookManager:
         self._ensure_valid_hook(hook)
         self._ensure_no_active_key()
         self._key_to_hooks[key].append(hook)
+        if (
+            isinstance(hook, StatefulHook)
+            and repr(hook) in self._key_to_hooks_name[key]
+        ):
+            logger.warning(
+                "A stateful hook named '%s' is already registered under key '%s'. "
+                'HookManager.save_state() and load_state() identify hooks by name, '
+                'so they will raise an error. Pass a unique `id` when constructing '
+                "each hook, e.g. %s(..., id='a').",
+                repr(hook),
+                key,
+                hook.__class__.__name__,
+            )
+        self._key_to_hooks_name[key].append(repr(hook))
         self._dirty[key] = True  # Mark registered key as 'dirty'
         logger.debug('Registered hook: %s for key: %s', hook.__class__.__name__, key)
 
@@ -187,6 +215,81 @@ class HookManager:
             for h in self._key_to_hooks[k]:
                 logger.debug('Resetting state for keyed hook: %s', h.__class__.__name__)
                 h.reset_state()
+
+    def save_state(self, path: str) -> None:
+        """Saves the internal state of all stateful hooks to a single file.
+
+        Args:
+            path (str): Destination file path.
+
+        Raises:
+            ValueError: If two stateful hooks in the same scope share a name. Give them distinct `id`s.
+        """
+        shared, keyed = self._stateful_hooks_by_scope()
+        payload = {
+            'shared': {name: h.state_dict for name, h in shared.items()},
+            'keys': {
+                key: {name: h.state_dict for name, h in hooks.items()}
+                for key, hooks in keyed.items()
+            },
+        }
+        torch.save(payload, path)
+        logger.debug('Saved hook state to %s', path)
+
+    def load_state(self, path: str) -> None:
+        """Loads hook state previously written by `save_state`.
+
+        The same hooks (class and `id`) must be registered under the same keys as when the state was saved.
+
+        Args:
+            path (str): Source file path.
+
+        Raises:
+            KeyError: If the saved hooks do not match the registered stateful hooks.
+        """
+        payload = torch.load(path, map_location='cpu', weights_only=False)
+
+        shared, keyed = self._stateful_hooks_by_scope()
+        self._load_scope_state('shared hooks', shared, payload['shared'])
+        for key, hooks in keyed.items():
+            self._load_scope_state(f"key '{key}'", hooks, payload['keys'].get(key, {}))
+        logger.debug('Loaded hook state from %s', path)
+
+    @staticmethod
+    def _load_scope_state(
+        scope: str, hooks: Dict[str, DGHook], saved: Dict[str, Dict[str, Any]]
+    ) -> None:
+        if set(saved) != set(hooks):
+            raise KeyError(
+                f'Saved hook state for {scope} does not match registered hooks: '
+                f'saved={sorted(saved)}, registered={sorted(hooks)}'
+            )
+        for name, hook in hooks.items():
+            hook.load_state(saved[name])
+
+    def _stateful_hooks_by_scope(
+        self,
+    ) -> tuple[Dict[str, DGHook], Dict[str, Dict[str, DGHook]]]:
+        def _index(hooks: List[DGHook], scope: str) -> Dict[str, DGHook]:
+            indexed: Dict[str, DGHook] = {}
+            for h in hooks:
+                if not isinstance(h, StatefulHook):
+                    continue
+                name = repr(h)
+                if name in indexed:
+                    raise ValueError(
+                        f"Multiple stateful hooks named '{name}' under '{scope}'. "
+                        'Assign each a unique `id` to save or load their state.'
+                    )
+                indexed[name] = h
+            return indexed
+
+        shared = _index(self._shared_hooks, 'shared hooks')
+        keyed = {
+            key: _index([h for h in hooks if h not in self._shared_hooks], key)
+            for key, hooks in self._key_to_hooks.items()
+        }
+        return shared, keyed
 
     def resolve_hooks(self, key: str | None = None) -> None:
         """Resolves hook execution order by topologically sorting them based on dependencies.
@@ -373,7 +476,7 @@ class HookManager:
     def _ensure_valid_hook(self, hook: Any) -> None:
         if not isinstance(hook, DGHook):
             raise BadHookProtocolError(
-                f'Cannot register hook {type(hook).__name__}: must implement __call__(dg: DGraph, batch: DGBatch) -> DGBatch, reset_state(), requires and produces properties.'
+                f'Cannot register hook {type(hook).__name__}: must implement __call__(dg: DGraph, batch: DGBatch) -> DGBatch, reset_state(), state_dict, load_state(), and requires and produces properties.'
             )
 
     def _ensure_no_active_key(self) -> None:

@@ -1105,3 +1105,41 @@ def test_hook_tgb_parity_same_timestamp_edges():
     # Parity: the same-timestamp edge in the current batch is visible
     parity_nbrs = set(_run(parity_hook).tolist())
     assert parity_nbrs == {1, 2}
+
+
+def _assert_same_hook_output(left: DGBatch, right: DGBatch, produces: set) -> None:
+    def _equal(a, b) -> bool:
+        if isinstance(a, torch.Tensor):
+            return torch.equal(a, b)
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(_equal(a[key], b[key]) for key in a)
+        if isinstance(a, (list, tuple)):
+            return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b))
+        return a == b
+
+    for name in produces:
+        assert _equal(getattr(left, name), getattr(right, name)), name
+
+
+def test_loaded_state_matches_call_output(basic_sample_graph):
+    dg = DGraph(basic_sample_graph)
+
+    def _hook() -> RecencyNeighborHook:
+        return RecencyNeighborHook(
+            num_nbrs=[1],
+            num_nodes=dg.num_nodes,
+            seed_nodes_keys=['edge_src', 'edge_dst'],
+            seed_times_keys=['edge_time', 'edge_time'],
+        )
+
+    hook_x = _hook()
+    hook_x(dg, dg.slice_events(0, 2).materialize())
+    state_a = hook_x.state_dict
+
+    out_x = hook_x(dg, dg.slice_events(2, 4).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    out_y = hook_y(dg, dg.slice_events(2, 4).materialize())
+
+    _assert_same_hook_output(out_x, out_y, hook_x.produces)
+    assert (out_x.nbr_nids[0] != PADDED_NODE_ID).any()

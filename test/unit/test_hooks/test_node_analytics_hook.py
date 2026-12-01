@@ -456,6 +456,28 @@ def test_node_analytics_hook_multiple_batches_neighbor_accumulation(simple_dgrap
     assert batch4.node_stats[0]['new_neighbors'] > 0
 
 
+def test_loaded_state_matches_call_output(simple_dgraph):
+    """A fresh hook loaded with state A reports the same statistics as the original."""
+    tracked_nodes = torch.tensor([0, 1, 2])
+
+    def _hook() -> NodeAnalyticsHook:
+        return NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5)
+
+    hook_x = _hook()
+    hook_x(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
+
+    out_x = hook_x(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    out_y = hook_y(simple_dgraph, simple_dgraph.slice_events(0, 4).materialize())
+
+    assert out_x.node_stats == out_y.node_stats
+    assert out_x.node_macro_stats == out_y.node_macro_stats
+    assert out_x.edge_stats == out_y.edge_stats
+    assert out_x.edge_stats['new_edge_count'] == 0
+
+
 def test_hook_with_id(simple_dgraph):
     tracked_nodes = torch.tensor([0])
     hook = NodeAnalyticsHook(tracked_nodes=tracked_nodes, num_nodes=5, id='foo')

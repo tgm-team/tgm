@@ -61,6 +61,13 @@ class NodeTypeNegativeSamplerHook(StatefulHook):
     def reset_state(self) -> None:
         self._memory = None
 
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        return self._build_state(attributes=['_memory'])
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        self._load_state_from_attributes(state, attributes=['_memory'])
+
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         if dg.node_type is None:
             raise ValueError(
