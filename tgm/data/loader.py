@@ -183,7 +183,7 @@ class DGDataLoader(_SkippableDataLoaderMixin, torch.utils.data.DataLoader):  # t
                 else:
                     slice_start = range(start_idx, stop_idx, batch_size)
         else:
-            self._slice_op = dg.slice_time  # type: ignore
+            self._slice_op = dg.slice_time
             start_idx, stop_idx = dg.start_time, dg.end_time + 1
 
             if kwargs.get('drop_last', False):

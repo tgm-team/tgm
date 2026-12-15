@@ -5,7 +5,12 @@ import pytest
 import torch
 
 from tgm import TimeDeltaDG
-from tgm.data import DGData, TemporalRatioSplit, TemporalSplit
+from tgm.data import (
+    DGData,
+    MultiTemporalSplit,
+    TemporalRatioSplit,
+    TemporalSplit,
+)
 
 
 def test_time_split_bad_args():
@@ -524,3 +529,139 @@ def test_thgl_split_matches(tgb_dataset_factory):
             torch.testing.assert_close(expected.edge_type, actual.edge_type)
             torch.testing.assert_close(data.static_node_x, actual.static_node_x)
             torch.testing.assert_close(data.node_type, actual.node_type)
+
+
+def test_multi_temporal_split_bad_args():
+    with pytest.raises(ValueError):
+        MultiTemporalSplit(())
+    with pytest.raises(ValueError):
+        MultiTemporalSplit([])
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((-1, 2))
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((2, 2))
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((3, 1))
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((1, 4, 4, 7))
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((True,))
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((False, 2))
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((0, True))
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1.5, 3))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        MultiTemporalSplit(('2', 4))  # type: ignore[arg-type]
+
+
+def test_multi_temporal_split_three_way_and_boundary_exclusivity():
+    edge_time = torch.LongTensor([0, 2, 3, 4, 5, 6])
+    edge_index = torch.IntTensor([[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6]])
+    static_node_x = torch.rand(7, 4)
+    data = DGData.from_raw(
+        edge_time=edge_time,
+        edge_index=edge_index,
+        static_node_x=static_node_x,
+    )
+
+    multi_split = MultiTemporalSplit([np.int64(3), 5])
+    assert multi_split.split_times == (3, 5)
+    assert all(type(t) is int for t in multi_split.split_times)
+    train, val, test = multi_split.apply(data)
+
+    # Half-open intervals: (-inf, 3), [3, 5), [5, inf)
+    assert train.time.tolist() == [0, 2]
+    assert val.time.tolist() == [3, 4]
+    assert test.time.tolist() == [5, 6]
+
+    assert train.edge_mask.tolist() == [0, 1]
+    assert val.edge_mask.tolist() == [0, 1]
+    assert test.edge_mask.tolist() == [0, 1]
+
+    assert id(train.static_node_x) == id(data.static_node_x)
+    assert id(val.static_node_x) == id(data.static_node_x)
+    assert id(test.static_node_x) == id(data.static_node_x)
+
+    # Matches TemporalSplit(3, 5) identically
+    ref_train, ref_val, ref_test = TemporalSplit(val_time=3, test_time=5).apply(data)
+    for actual, expected in (
+        (train, ref_train),
+        (val, ref_val),
+        (test, ref_test),
+    ):
+        torch.testing.assert_close(actual.time, expected.time)
+        torch.testing.assert_close(actual.edge_index, expected.edge_index)
+
+
+def test_multi_temporal_split_four_way_with_node_events_and_labels():
+    edge_time = torch.LongTensor([0, 1, 2, 3, 4, 5, 6, 7])
+    edge_index = torch.IntTensor(
+        [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8]]
+    )
+    edge_x = torch.arange(8, dtype=torch.float32).unsqueeze(1)
+    edge_type = torch.arange(8, dtype=torch.int32)
+    node_x_time = torch.LongTensor([0, 2, 4, 6])
+    node_x_nids = torch.IntTensor([1, 2, 3, 4])
+    node_x = torch.rand(4, 3)
+    node_y_time = torch.LongTensor([1, 5])
+    node_y_nids = torch.IntTensor([2, 6])
+    node_y = torch.rand(2, 2)
+    static_node_x = torch.rand(9, 5)
+    node_type = torch.arange(9, dtype=torch.int32)
+
+    data = DGData.from_raw(
+        edge_time=edge_time,
+        edge_index=edge_index,
+        edge_x=edge_x,
+        node_x_time=node_x_time,
+        node_x_nids=node_x_nids,
+        node_x=node_x,
+        node_y_time=node_y_time,
+        node_y_nids=node_y_nids,
+        node_y=node_y,
+        static_node_x=static_node_x,
+        edge_type=edge_type,
+        node_type=node_type,
+    )
+
+    s0, s1, s2, s3 = data.split(MultiTemporalSplit((2, 4, 6)))
+
+    assert s0.time[s0.edge_mask].tolist() == [0, 1]
+    assert s1.time[s1.edge_mask].tolist() == [2, 3]
+    assert s2.time[s2.edge_mask].tolist() == [4, 5]
+    assert s3.time[s3.edge_mask].tolist() == [6, 7]
+
+    assert s0.node_x_nids.tolist() == [1]
+    assert s1.node_x_nids.tolist() == [2]
+    assert s2.node_x_nids.tolist() == [3]
+    assert s3.node_x_nids.tolist() == [4]
+
+    assert s0.node_y_nids.tolist() == [2]
+    assert s1.node_y_nids is None
+    assert s2.node_y_nids.tolist() == [6]
+    assert s3.node_y_nids is None
+
+    for split_idx, split_part in enumerate((s0, s1, s2, s3)):
+        assert split_part.time_delta == TimeDeltaDG('r')
+        assert id(split_part.static_node_x) == id(data.static_node_x)
+        assert id(split_part.node_type) == id(data.node_type)
+        torch.testing.assert_close(
+            split_part.edge_x, edge_x[2 * split_idx : 2 * (split_idx + 1)]
+        )
+        torch.testing.assert_close(
+            split_part.edge_type, edge_type[2 * split_idx : 2 * (split_idx + 1)]
+        )
+
+
+def test_multi_temporal_split_skips_empty_intervals():
+    edge_time = torch.LongTensor([1, 2, 10, 11])
+    edge_index = torch.IntTensor([[0, 1], [1, 2], [2, 3], [3, 4]])
+    data = DGData.from_raw(edge_time=edge_time, edge_index=edge_index)
+
+    # Intervals: (-inf, 0) empty, [0, 3) -> [1, 2], [3, 10) empty, [10, inf) -> [10, 11]
+    splits = MultiTemporalSplit((0, 3, 10)).apply(data)
+    assert len(splits) == 2
+    assert splits[0].time.tolist() == [1, 2]
+    assert splits[1].time.tolist() == [10, 11]

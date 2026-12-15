@@ -2398,3 +2398,76 @@ def test_sort_is_stable_edges_before_labels_at_equal_time():
     # Sorted order must be: edge(t=1), edge(t=3), node_y(t=3)
     assert data.node_y_mask.tolist() == [2]
     assert sorted(data.edge_mask.tolist()) == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ('name', 'kwargs', 'expected_num_nodes'),
+    [
+        (
+            'tgrab-periodicity-det-k2-n2',
+            {
+                'num_nodes': 12,
+                'p': 0.3,
+                'num_train_periods': 2,
+                'num_val_periods': 1,
+                'num_test_periods': 1,
+                'seed': 0,
+            },
+            12,
+        ),
+        (
+            'tgrab-periodicity-sto-k2-n1-p0.8',
+            {
+                'num_nodes': 12,
+                'num_train_periods': 2,
+                'num_val_periods': 1,
+                'num_test_periods': 1,
+                'seed': 0,
+            },
+            12,
+        ),
+        (
+            'tgrab-cause-effect-l2',
+            {'num_nodes': 15, 'p': 0.2, 'num_effect_steps': 20, 'seed': 0},
+            15,
+        ),
+        (
+            'tgrab-long-range-l2-d2-p2',
+            {'num_nodes': 12, 'num_effect_steps': 20, 'seed': 0},
+            12,
+        ),
+    ],
+)
+def test_from_tgrab_dispatch_and_split(name, kwargs, expected_num_nodes):
+    data = DGData.from_tgrab(name, **kwargs)
+    assert isinstance(data, DGData)
+    assert data.time_delta == TimeDeltaDG('s')
+    assert data.static_node_x is not None
+    assert data.static_node_x.shape == (expected_num_nodes, expected_num_nodes)
+    assert data.edge_x is not None
+    assert data.edge_x.shape == (data.edge_index.shape[0], 1)
+
+    train, val, test = data.split()
+    assert train.time[-1] < val.time[0]
+    assert val.time[-1] < test.time[0]
+
+    # Unlike TGB datasets, custom split strategy overrides are permitted
+    r_train, r_val, r_test = data.split(TemporalRatioSplit(0.6, 0.2, 0.2))
+    assert isinstance(r_train, DGData)
+    assert isinstance(r_val, DGData)
+    assert isinstance(r_test, DGData)
+
+
+def test_from_tgrab_forwards_args_to_load_tgrab():
+    sentinel = MagicMock(spec=DGData)
+    with patch('tgm.data.tgrab.load_tgrab', return_value=sentinel) as mock_load:
+        result = DGData.from_tgrab('tgrab-long-range-l1-d2', seed=42, num_nodes=20)
+    assert result is sentinel
+    mock_load.assert_called_once_with('tgrab-long-range-l1-d2', seed=42, num_nodes=20)
+
+
+def test_from_tgrab_invalid_name_and_args():
+    with pytest.raises(ValueError):
+        DGData.from_tgrab('tgrab-unknown-benchmark')
+    with pytest.raises(ValueError):
+        DGData.from_tgrab('tgrab-long-range-l1-d2', num_nodes=3)

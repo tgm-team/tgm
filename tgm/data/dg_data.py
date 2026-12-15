@@ -574,7 +574,7 @@ class DGData:
             else:
                 cloned_fields[f.name] = copy.deepcopy(val)
 
-        return replace(self, **cloned_fields)  # type: ignore
+        return replace(self, **cloned_fields)
 
     @property
     def num_nodes(self) -> int:
@@ -1187,6 +1187,37 @@ class DGData:
         data._split_strategy = TGBSplit(split_bounds)
         logger.debug('Finished loading DGData from TGB-SEQ dataset: %s', name)
         return data
+
+    @classmethod
+    def from_tgrab(cls, name: str, **kwargs: Any) -> DGData:
+        """Generate a DGData from a T-GRAB synthetic benchmark dataset.
+
+        Args:
+            name (str): Name of the T-GRAB benchmark dataset, e.g.,
+                `'tgrab-periodicity-det-k2-n4'`, `'tgrab-periodicity-sto-k4-n1-p0.9'`,
+                `'tgrab-cause-effect-l16'`, or `'tgrab-long-range-l4-d2'`.
+            **kwargs (Any): Additional generator arguments overriding parsed or
+                default parameters (e.g., `seed`, `num_nodes`, `p`, `undirected`).
+
+        Returns:
+            DGData: Generated synthetic dataset with its canonical `_split_strategy`
+                configured.
+
+        Raises:
+            ValueError: If `name` does not match a supported T-GRAB dataset pattern
+                or if generator parameters are invalid.
+
+        Notes:
+            - Uses `time_delta='s'` by default so the graph supports both snapshot-based
+              DTDG iteration (`batch_unit='s'`) and event-based CTDG iteration
+              (`batch_unit='r'`).
+            - Unlike TGB datasets, the default split strategy can be overridden by
+              passing a custom `SplitStrategy` to `DGData.split()`.
+        """
+        from tgm.data.tgrab import load_tgrab
+
+        logger.debug('Generating DGData from T-GRAB dataset: %s', name)
+        return load_tgrab(name, **kwargs)
 
 
 def _log_tensor_args(**kwargs: Any) -> None:

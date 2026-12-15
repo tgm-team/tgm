@@ -168,4 +168,4 @@ submitit*
 .benchmarks
 
 # TGB-seq data cache
-data/
+/data/

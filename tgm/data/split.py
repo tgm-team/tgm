@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Sequence, Tuple
 
+import numpy as np
 import torch
 from torch import Tensor
 
@@ -163,6 +164,105 @@ class TemporalSplit(SplitStrategy):
             logger.info(
                 '%s split time range: [%s, %s),  %s edge events, %s node events, %s node labels',
                 split_name,
+                pretty_number_format(start),
+                pretty_number_format(end),
+                pretty_number_format(split_data.edge_index.size(0)),
+                pretty_number_format(
+                    0
+                    if split_data.node_x_nids is None
+                    else split_data.node_x_nids.size(0)
+                ),
+                pretty_number_format(
+                    0
+                    if split_data.node_y_nids is None
+                    else split_data.node_y_nids.size(0)
+                ),
+            )
+
+        return tuple(splits)
+
+
+@dataclass
+class MultiTemporalSplit(SplitStrategy):
+    """Split a temporal graph dataset at multiple timestamp boundaries.
+
+    Args:
+        split_times (Sequence[int]): Non-empty, strictly increasing sequence of
+            non-negative timestamp boundaries separating consecutive splits.
+
+    Raises:
+        ValueError: If `split_times` is empty, contains negative timestamps, or
+            is not strictly increasing.
+
+    Note:
+        This strategy assigns edges and nodes to `len(split_times) + 1`
+        consecutive half-open temporal intervals:
+        - Split 0: `(-inf, split_times[0])`
+        - Split i: `[split_times[i - 1], split_times[i])`
+        - Last split: `[split_times[-1], inf)`
+    """
+
+    split_times: Sequence[int]
+
+    def __post_init__(self) -> None:
+        raw_times = tuple(self.split_times)
+        if not raw_times:
+            raise ValueError('split_times must be non-empty')
+        if any(
+            isinstance(t, bool) or not isinstance(t, (int, np.integer))
+            for t in raw_times
+        ):
+            raise TypeError(f'split_times must contain integers, got {raw_times}')
+        self.split_times = tuple(int(t) for t in raw_times)
+        if self.split_times[0] < 0:
+            raise ValueError(
+                f'split_times must all be non-negative, got {self.split_times}'
+            )
+        if any(a >= b for a, b in zip(self.split_times, self.split_times[1:])):
+            raise ValueError(
+                f'split_times must be strictly increasing, got {self.split_times}'
+            )
+
+    def apply(self, data: 'DGData') -> Tuple['DGData', ...]:  # type: ignore
+        edge_times = data.time[data.edge_mask]
+        node_x_times = None
+        node_y_times = None
+        if data.node_x_nids is not None:
+            node_x_times = data.time[data.node_x_mask]
+        if data.node_y_nids is not None:
+            node_y_times = data.time[data.node_y_mask]
+
+        boundaries: Tuple[float, ...] = (
+            -float('inf'),
+            *self.split_times,
+            float('inf'),
+        )
+
+        splits = []
+        for idx, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+            edge_mask = (edge_times >= start) & (edge_times < end)
+            if not edge_mask.any():
+                logger.warning(
+                    'No edges found in split %d time range [%s, %s)',
+                    idx,
+                    pretty_number_format(start),
+                    pretty_number_format(end),
+                )
+                continue
+
+            node_x_mask = None
+            if node_x_times is not None:
+                node_x_mask = (node_x_times >= start) & (node_x_times < end)
+
+            node_y_mask = None
+            if node_y_times is not None:
+                node_y_mask = (node_y_times >= start) & (node_y_times < end)
+
+            split_data = self._masked_copy(data, edge_mask, node_x_mask, node_y_mask)
+            splits.append(split_data)
+            logger.info(
+                'Split %d time range: [%s, %s), %s edge events, %s node events, %s node labels',
+                idx,
                 pretty_number_format(start),
                 pretty_number_format(end),
                 pretty_number_format(split_data.edge_index.size(0)),
