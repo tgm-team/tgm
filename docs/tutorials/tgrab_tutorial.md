@@ -85,13 +85,13 @@ dtdg_loader = DGDataLoader(
 ctdg_loader = DGDataLoader(test_dg, batch_size=200, batch_unit='r')
 ```
 
-> **Warning (Do not use `batch_unit='r'` for T-GRAB benchmark evaluation)**: Event-count batching (`batch_size=200, batch_unit='r'`) splits edges that share the same snapshot timestamp across consecutive batch boundaries. It must **not** be used for T-GRAB benchmark evaluation: Paper §2 requires snapshot-aligned predict-then-update evaluation over complete scheduled snapshots (`batch_size=1, batch_unit='s', on_empty=None` on bounded `slice_tgrab_splits` views).
+> **Use one complete snapshot per evaluation batch.** Event-count batching can split a timestamp across batches and skips empty snapshots. Follow the snapshot protocol in Section 2 of the paper by scoring all candidate pairs before updating the model. For the default one-second snapshots, use `batch_size=1, batch_unit='s', on_empty=None`. For custom time units, match the loader to the graph's time delta as shown above.
 
 ## Evaluating with `TGRABEvaluator`
 
 T-GRAB evaluates dynamic link prediction via snapshot-averaged binary F1 (threshold `>= 0.5`, `zero_division=0.0`) over task-specific directed candidate pairs:
 
-- **Periodicity**: all $N(N - 1)$ off-diagonal pairs, plus **change-point F1** at pattern transitions (`timestamp > 0 and timestamp % n == 0`).
+- **Periodicity** uses all $N(N - 1)$ off-diagonal pairs. When $k > 1$, **change-point F1** covers pattern transitions (`timestamp > 0 and timestamp % n == 0`). A single pattern has no transitions.
 - **Cause-and-Effect** and **Long-Range**: all $2(N - 1)$ off-diagonal pairs incident to node `0`.
 
 The canonical evaluation flow uses `get_tgrab_metadata`, `slice_tgrab_splits`, `TGRABEvaluator.from_metadata`, and `eval_start_time = meta.eval_start_for(split_name)` so warm-up snapshots still update online state without polluting scores:
@@ -133,8 +133,12 @@ for split_name in ('val', 'test', 'test_inductive'):
     evaluator.reset()
     split_dg = splits[split_name]
     eval_start_time = meta.eval_start_for(split_name)
-    loader = DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)
+    loader = DGDataLoader(
+        split_dg, batch_size=split_dg.time_delta.value, batch_unit=split_dg.time_delta.unit,
+        on_empty=None,
+    )
 
+    model.advance_time(split_dg.start_time - 1)
     for timestamp, batch in enumerate(loader, start=split_dg.start_time):
         if timestamp >= eval_start_time:
             y_pred = model(eval_src, eval_dst)
@@ -144,6 +148,8 @@ for split_name in ('val', 'test', 'test_inductive'):
             evaluator.update(y_pred, y_true, timestamp=timestamp)
         if batch.edge_src.numel() > 0:
             model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+        else:
+            model.advance_time(timestamp)
 
     print(split_name, evaluator.compute())
 ```
@@ -153,8 +159,8 @@ for split_name in ('val', 'test', 'test_inductive'):
 When comparing numbers against published T-GRAB tables or upstream scripts, note three explicit protocol differences:
 
 1. **Paper-text defaults vs. upstream scripts & HuggingFace release (`Gilestel/T-GRAB`)**:
-    - **Cause-and-Effect ($\mathcal{C}\mathcal{E}$)**: `generate_cause_effect()` defaults follow the paper text (`p=0.01`, 80/10/10 transductive split, `test_inductive_ratio=0.0`). The upstream T-GRAB generation scripts and HuggingFace release (`Gilestel/T-GRAB`) use `p=0.002`, a 70/10/10/10 split (`test_inductive_ratio=0.1`, `test_inductive_node_ratio=0.1`, `p_inductive=0.02`, 90 transductive + 10 inductive base nodes), and include 106 sentinel self-loops on empty snapshots (which TGM omits in favor of clean empty snapshots).
-    - **Long-Range ($\mathcal{L}\mathcal{R}$)**: `generate_long_range()` defaults to `num_nodes=102` (100 intermediate nodes plus target node `0` and source node `1` per the paper text), whereas the upstream scripts and HuggingFace release use `num_nodes=100` (98 intermediate nodes). Pass `num_nodes=100` to match that configuration, or load the released CSVs directly via `DGData.from_csv` / `DGData.from_pandas` for bit-for-bit comparison against published CSV runs.
+    - **Cause-and-Effect** defaults to the paper's `p=0.01` and 80/10/10 transductive split. The upstream scripts and [released datasets](https://huggingface.co/datasets/Gilestel/T-GRAB) use `p=0.002` and a 70/10/10/10 split with 90 transductive and 10 inductive base nodes. Use `test_inductive_ratio=0.1`, `test_inductive_node_ratio=0.1` and `p_inductive=0.02` with `p=0.002` for these parameters. The release includes sentinel self-loops on empty snapshots (106 rows for lag 1). TGM omits these rows and resets causal history at the inductive boundary.
+    - **Long-Range** defaults to `num_nodes=102` (100 intermediate nodes plus target node `0` and source node `1`). Pass `num_nodes=100` to match the 98 intermediate nodes in the released data. To evaluate the original events, apply the CSV split masks explicitly when loading with `DGData.from_csv` or `DGData.from_pandas`. These loaders do not infer the benchmark splits.
 2. **Online vs. frozen EdgeBank memory**: `examples/linkproppred/tgrab/edgebank.py` updates EdgeBank memory online after each snapshot across `val`, `test`, and `test_inductive` (including during warm-up), following the general online predict-then-update protocol of Paper §2. By contrast, upstream `T-GRAB/train/CTDG/link_pred/edgebank.py` kept EdgeBank memory frozen after the training split.
 3. **Eligible empty-snapshot scoring convention**: `TGRABEvaluator` scores every eligible snapshot at or after `eval_start_for(split_name)`—including empty snapshots—using `zero_division=0.0`, matching upstream DTDG and EdgeBank evaluation. Note that the upstream CTDG neural trainer (`MemoryNodeTrainer`) additionally skips snapshots where memory node `0` has no active edges.
 
@@ -171,18 +177,19 @@ python examples/linkproppred/tgrab/edgebank.py \
     --seed 1337
 ```
 
-Try fixed-window memory or Table 4 / upstream-release 4-way inductive Cause-and-Effect evaluation:
+For the four-way Cause-and-Effect configuration, pass `--inductive`. In fixed-window mode, every completed snapshot advances the window, including empty steps during warm-up. A prediction at time $t$ uses the window ending at $t-1$.
 
 ```bash
 python examples/linkproppred/tgrab/edgebank.py \
     --dataset tgrab-cause-effect-l256 \
     --inductive \
+    --memory-mode fixed --window-ratio 0.001 \
     --seed 0
 ```
 
 ### Fast Correctness Verification Script
 
-TGM also ships a fast (<5s), zero-ML-training verification script that validates all paper Tables 1/3/4/5 & Appendix E.2 shapes and edge counts, exact mathematical invariants across all four task families, bounded scheduled snapshot iteration and empty-split `EmptyGraphError` handling, inductive warm-up exclusion against an independent Python-set EdgeBank reference, configured `num_nodes` preservation without node features, and exact oracle `F1 == 1.0`:
+The verification script checks all 20 exact long-range edge counts in Table 5, statistical expectations for selected random datasets, and structural invariants across all four families. It also checks scheduled snapshot iteration, empty splits, the configured node count without features, and inductive warm-up against an independent online EdgeBank reference. These checks require no model training.
 
 ```bash
 uv run python examples/linkproppred/tgrab/verify_tgrab.py

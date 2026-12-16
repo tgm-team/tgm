@@ -106,6 +106,8 @@ class TGRABMetadata:
         period_repeat (Optional[int]): Pattern repetition count $n$ for
             Periodicity tasks; `None` for Cause-and-Effect and Long-Range.
             Defaults to None.
+        num_patterns (Optional[int]): Number of patterns or distributions $k$
+            per period. A single pattern has no change points.
     """
 
     task: str
@@ -117,6 +119,7 @@ class TGRABMetadata:
     undirected: bool = True
     lag: Optional[int] = None
     period_repeat: Optional[int] = None
+    num_patterns: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.task not in ('periodicity', 'cause_effect', 'long_range'):
@@ -134,6 +137,8 @@ class TGRABMetadata:
             _validate_int(self.lag, 'lag', minimum=1)
         if self.period_repeat is not None:
             _validate_int(self.period_repeat, 'period_repeat', minimum=1)
+        if self.num_patterns is not None:
+            _validate_int(self.num_patterns, 'num_patterns', minimum=1)
 
         if not isinstance(self.split_names, tuple) or not self.split_names:
             raise ValueError('split_names must be a non-empty tuple of strings')
@@ -553,6 +558,7 @@ def generate_periodicity_det(
         undirected=undirected,
         lag=None,
         period_repeat=n,
+        num_patterns=k,
     )
     split_strategy = TGRABSplit.from_metadata(metadata)
 
@@ -679,6 +685,7 @@ def generate_periodicity_sto(
         undirected=undirected,
         lag=None,
         period_repeat=n,
+        num_patterns=k,
     )
     split_strategy = TGRABSplit.from_metadata(metadata)
 
@@ -1334,7 +1341,7 @@ class TGRABEvaluator:
         num_nodes (int): Total number of nodes $N$ in the graph.
         threshold (float): Probability threshold in $[0, 1]$. Defaults to 0.5.
         period_repeat (int | None): Pattern repetition count $n$ for Periodicity
-            change-point tracking. A snapshot is counted as a change point when
+            change-point tracking. For multiple patterns, a change point occurs when
             `timestamp > 0 and timestamp % period_repeat == 0`. Defaults to None.
         undirected (bool): Whether `eval_pairs()` returns bidirectional `(u, v)` and
             `(v, u)` pairs (`True`) or canonical `u < v` pairs (`False`). Defaults to True.
@@ -1365,6 +1372,12 @@ class TGRABEvaluator:
         _validate_probability(threshold, 'threshold')
         if period_repeat is not None:
             _validate_int(period_repeat, 'period_repeat', minimum=1)
+            name = task.strip().lower()
+            match = _PERIODICITY_DET_RE.match(name) or _PERIODICITY_STO_RE.match(name)
+            if self.task != 'periodicity' or (
+                match and match['k'] and int(match['k']) == 1
+            ):
+                period_repeat = None
 
         self.num_nodes = num_nodes
         self.threshold = float(threshold)
@@ -1385,7 +1398,8 @@ class TGRABEvaluator:
         """Construct a `TGRABEvaluator` from a dataset's `TGRABMetadata`.
 
         Auto-configures `task`, exact configured `num_nodes`, `undirected`, and
-        `period_repeat` from `metadata`.
+        `period_repeat` from `metadata`. With a single graph or distribution
+        there are no changes of pattern, so change-point F1 is omitted.
 
         Args:
             metadata (TGRABMetadata): Metadata returned by
@@ -1409,7 +1423,9 @@ class TGRABEvaluator:
             task=metadata.task,
             num_nodes=metadata.num_nodes,
             threshold=threshold,
-            period_repeat=metadata.period_repeat,
+            period_repeat=None
+            if metadata.num_patterns == 1
+            else metadata.period_repeat,
             undirected=metadata.undirected,
         )
 

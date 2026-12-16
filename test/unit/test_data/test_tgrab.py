@@ -587,6 +587,7 @@ def test_periodicity_det_structure_splits_and_er_density():
         undirected=True,
         lag=None,
         period_repeat=n,
+        num_patterns=k,
     )
     assert isinstance(data._split_strategy, TGRABSplit)
     assert data._split_strategy == TGRABSplit.from_metadata(expected_meta)
@@ -1182,6 +1183,23 @@ def test_compute_tgrab_snapshot_metrics_and_zero_division():
         compute_tgrab_snapshot_metrics(torch.zeros(3), torch.zeros(4))
     with pytest.raises(ValueError):
         compute_tgrab_snapshot_metrics(all_zero, all_zero, threshold=1.5)
+
+
+@pytest.mark.parametrize('mode', ['det', 'sto'])
+def test_single_pattern_has_no_change_points(mode):
+    name = f'tgrab-periodicity-{mode}-k1-n2'
+    data = load_tgrab(name, seed=0)
+    meta = get_tgrab_metadata(data)
+    assert meta.num_patterns == 1
+    assert meta.period_repeat == 2
+    for evaluator in (
+        TGRABEvaluator.from_metadata(meta),
+        TGRABEvaluator(name, meta.num_nodes, period_repeat=2),
+    ):
+        y = torch.ones(meta.num_nodes * (meta.num_nodes - 1))
+        evaluator.update(y, y, timestamp=2)
+        assert evaluator.compute()['f1'] == 1.0
+        assert 'change_point_f1' not in evaluator.compute()
 
 
 def test_tgrab_evaluator_oracle_change_points_and_reset():

@@ -16,7 +16,8 @@ Protocol notes:
       of ``test_inductive``) still update EdgeBank memory without being scored.
     - **Empty-snapshot scoring**: Eligible empty snapshots (at or after
       ``eval_start_time``) are scored with ``zero_division=0.0``, matching
-      upstream DTDG and EdgeBank evaluation. Note that the upstream CTDG neural
+      upstream DTDG and EdgeBank evaluation. Fixed windows advance after
+      every snapshot, including empty ones. The upstream CTDG neural
       ``MemoryNodeTrainer`` additionally skips snapshots where memory node ``0``
       has no active edges.
     - **Default vs. inductive hyperparameters**: Without ``--inductive``,
@@ -103,6 +104,9 @@ def eval_split(
     start_time = loader.dgraph.start_time
     assert start_time is not None, 'Bounded T-GRAB split view must define start_time'
 
+    # The training split may end with empty snapshots. At prediction time t,
+    # the last completed snapshot is t - 1, even if no edges arrived then.
+    model.advance_time(start_time - 1)
     for timestamp, batch in enumerate(tqdm(loader), start=start_time):
         # Predict and score only after split warm-up; EdgeBankPredictor.__call__
         # is stateless so skipping prediction during warm-up is exact.
@@ -117,12 +121,16 @@ def eval_split(
         # including throughout warm-up snapshots before eval_start_time.
         if batch.edge_src.numel() > 0:
             model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+        else:
+            model.advance_time(timestamp)
 
     return evaluator.compute()
 
 
 def main() -> None:
     args = parser.parse_args()
+    if args.inductive and not args.dataset.startswith('tgrab-cause-effect'):
+        parser.error('--inductive requires a tgrab-cause-effect dataset')
     enable_logging(log_file_path=args.log_file_path)
     seed_everything(args.seed)
 
