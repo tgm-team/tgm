@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -11,6 +12,7 @@ from tgm.data import (
     TemporalRatioSplit,
     TemporalSplit,
 )
+from tgm.exceptions import EmptyGraphError
 
 
 def test_time_split_bad_args():
@@ -554,6 +556,26 @@ def test_multi_temporal_split_bad_args():
         MultiTemporalSplit((1.5, 3))  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         MultiTemporalSplit(('2', 4))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1, 2), drop_empty=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1, 2), drop_empty='yes')  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1, 2), split_names='abc')
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1, 2), split_names=b'abc')  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((1, 2), split_names=('train', 'val'))
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((1, 2), split_names=('train', 'val', 'test', 'extra'))
+    with pytest.raises(TypeError):
+        MultiTemporalSplit((1, 2), split_names=('train', 1, 'test'))  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        MultiTemporalSplit((1, 2), split_names=('train', '', 'test'))
+
+    named = MultiTemporalSplit((1, 2), split_names=['train', 'val', 'test'])
+    assert named.split_names == ('train', 'val', 'test')
+    assert named.drop_empty is False
 
 
 def test_multi_temporal_split_three_way_and_boundary_exclusivity():
@@ -655,13 +677,54 @@ def test_multi_temporal_split_four_way_with_node_events_and_labels():
         )
 
 
-def test_multi_temporal_split_skips_empty_intervals():
+def test_multi_temporal_split_empty_intervals_raise_by_default_and_drop_when_enabled(
+    caplog,
+):
     edge_time = torch.LongTensor([1, 2, 10, 11])
     edge_index = torch.IntTensor([[0, 1], [1, 2], [2, 3], [3, 4]])
     data = DGData.from_raw(edge_time=edge_time, edge_index=edge_index)
 
-    # Intervals: (-inf, 0) empty, [0, 3) -> [1, 2], [3, 10) empty, [10, inf) -> [10, 11]
-    splits = MultiTemporalSplit((0, 3, 10)).apply(data)
+    # Leading empty interval: (-inf, 0) has 0 edges (unnamed)
+    with pytest.raises(EmptyGraphError) as exc_lead:
+        MultiTemporalSplit((0, 3, 10)).apply(data)
+    lead_msg = str(exc_lead.value)
+    assert 'split 0' in lead_msg
+    assert '[-inf, 0)' in lead_msg
+    assert 'drop_empty=True' in lead_msg
+    assert 'slice_time' in lead_msg
+
+    # Leading empty interval with custom split_names
+    with pytest.raises(EmptyGraphError) as exc_lead_named:
+        MultiTemporalSplit(
+            (0, 3, 10), split_names=('warmup', 'train', 'val', 'test')
+        ).apply(data)
+    assert "split 0 ('warmup')" in str(exc_lead_named.value)
+    assert '[-inf, 0)' in str(exc_lead_named.value)
+
+    # Middle empty interval: [3, 10) has 0 edges
+    with pytest.raises(EmptyGraphError) as exc_mid:
+        MultiTemporalSplit((3, 10), split_names=('train', 'gap', 'test')).apply(data)
+    assert "split 1 ('gap')" in str(exc_mid.value)
+    assert '[3, 10)' in str(exc_mid.value)
+
+    # Trailing empty interval: [20, inf) has 0 edges
+    with pytest.raises(EmptyGraphError) as exc_tail:
+        MultiTemporalSplit((5, 20), split_names=('train', 'val', 'tail')).apply(data)
+    assert "split 2 ('tail')" in str(exc_tail.value)
+    assert '[20, inf)' in str(exc_tail.value)
+
+    # Explicit drop_empty=True logs warning and skips empty intervals
+    with caplog.at_level(logging.WARNING, logger='tgm.data.split'):
+        splits = MultiTemporalSplit(
+            (0, 3, 10),
+            drop_empty=True,
+            split_names=('lead', 'first', 'gap', 'last'),
+        ).apply(data)
     assert len(splits) == 2
     assert splits[0].time.tolist() == [1, 2]
     assert splits[1].time.tolist() == [10, 11]
+    warnings_text = '\n'.join(
+        r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+    )
+    assert "0 ('lead')" in warnings_text
+    assert "2 ('gap')" in warnings_text

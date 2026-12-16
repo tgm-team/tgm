@@ -10,8 +10,9 @@ import torch
 
 from tgm import TimeDeltaDG
 from tgm.constants import PADDED_NODE_ID
-from tgm.data import DGData, TemporalRatioSplit
+from tgm.data import DGData, TemporalRatioSplit, TGRABSplit
 from tgm.data.split import TGBSplit
+from tgm.data.tgrab import get_tgrab_metadata
 from tgm.exceptions import (
     EmptyGraphError,
     EventOrderedConversionError,
@@ -2446,6 +2447,15 @@ def test_from_tgrab_dispatch_and_split(name, kwargs, expected_num_nodes):
     assert data.static_node_x.shape == (expected_num_nodes, expected_num_nodes)
     assert data.edge_x is not None
     assert data.edge_x.shape == (data.edge_index.shape[0], 1)
+
+    assert isinstance(data._split_strategy, TGRABSplit)
+    meta = get_tgrab_metadata(data)
+    assert meta.num_nodes == expected_num_nodes
+
+    # clone() preserves _split_strategy and TGRABMetadata
+    cloned = data.clone()
+    assert isinstance(cloned._split_strategy, TGRABSplit)
+    assert get_tgrab_metadata(cloned) == meta
 
     train, val, test = data.split()
     assert train.time[-1] < val.time[0]

@@ -2,7 +2,7 @@
 
 [`T-GRAB`](https://arxiv.org/abs/2507.10183) (Temporal Graph Reasoning Benchmark, KDD '26) is natively supported in `TGM` with pure NumPy/PyTorch synthetic generators—no extra downloads or third-party dependencies required.
 
-This tutorial introduces the four T-GRAB task families, shows how to generate datasets via `DGData.from_tgrab`, load them in both discrete-time (DTDG) and continuous-time (CTDG) modes, evaluate predictions with `TGRABEvaluator`, and run the pre-packaged baseline and verification scripts.
+This tutorial introduces the four T-GRAB task families, shows how to generate datasets via `DGData.from_tgrab`, slice scheduled splits with `get_tgrab_metadata` and `slice_tgrab_splits`, load them in discrete-time (DTDG) and continuous-time (CTDG) modes, evaluate predictions with `TGRABEvaluator.from_metadata`, and run the pre-packaged baseline and verification scripts.
 
 ## T-GRAB Task Families
 
@@ -10,33 +10,34 @@ T-GRAB isolates fundamental temporal and spatio-temporal reasoning capabilities 
 
 | Task Family | Dataset Pattern | Default $N$ | Snapshots $T$ | Default Split | Evaluation Pairs |
 | --- | --- | :---: | :---: | --- | --- |
-| **Deterministic Periodicity** ($\mathcal{P}^{\text{det}}(k, n)$) | `tgrab-periodicity-det[-k{k}-n{n}]` | 100 | $48kn$ | 40 / 4 / 4 periods (`TemporalSplit`) | All $N(N-1)$ off-diagonal pairs |
-| **Stochastic Periodicity** ($\mathcal{P}^{\text{sto}}(k, n)$) | `tgrab-periodicity-sto[-k{k}-n{n}][-p{p_in}]` | 100 | $48kn$ | 40 / 4 / 4 periods (`TemporalSplit`) | All $N(N-1)$ off-diagonal pairs |
-| **Delayed Cause-and-Effect** ($\mathcal{C}\mathcal{E}(\ell)$) | `tgrab-cause-effect[-l{lag}]` | 101 | $4000 + \ell$ | 80 / 10 / 10 (`TemporalSplit`) or 70 / 10 / 10 / 10 (`MultiTemporalSplit`) | $2(N-1)$ pairs incident to node `0` |
-| **Long-Range Spatio-Temporal** ($\mathcal{L}\mathcal{R}_P(\ell, d)$) | `tgrab-long-range[-l{lag}-d{distance}][-p{num_paths}]` | 102 | $4000 + \ell$ | 80 / 10 / 10 (`TemporalSplit`) | $2(N-1)$ pairs incident to node `0` |
+| **Deterministic Periodicity** ($\mathcal{P}^{\text{det}}(k, n)$) | `tgrab-periodicity-det[-k{k}-n{n}]` | 100 | $48kn$ | 40 / 4 / 4 periods (`TGRABSplit`) | All $N(N-1)$ off-diagonal pairs |
+| **Stochastic Periodicity** ($\mathcal{P}^{\text{sto}}(k, n)$) | `tgrab-periodicity-sto[-k{k}-n{n}][-p{p_in}]` | 100 | $48kn$ | 40 / 4 / 4 periods (`TGRABSplit`) | All $N(N-1)$ off-diagonal pairs |
+| **Delayed Cause-and-Effect** ($\mathcal{C}\mathcal{E}(\ell)$) | `tgrab-cause-effect[-l{lag}]` | 101 | $4000 + \ell$ | 80 / 10 / 10 or 70 / 10 / 10 / 10 (`TGRABSplit`) | $2(N-1)$ pairs incident to node `0` |
+| **Long-Range Spatio-Temporal** ($\mathcal{L}\mathcal{R}_P(\ell, d)$) | `tgrab-long-range[-l{lag}-d{distance}][-p{num_paths}]` | 102 | $4000 + \ell$ | 80 / 10 / 10 (`TGRABSplit`) | $2(N-1)$ pairs incident to node `0` |
 
 1. **Deterministic Periodicity**: Independently samples $k$ Erdős–Rényi graphs $G^{(1)}, \dots, G^{(k)} \sim \text{ER}(N, p)$ and cycles through them with each pattern repeated $n$ consecutive snapshots ($i_t = \lfloor t / n \rfloor \bmod k$). Tests counting ($k=2$, varying $n$) and pattern memorization ($n=1$, varying $k$).
 2. **Stochastic Periodicity**: Cycles through $k$ balanced 3-community Stochastic Block Model (SBM) distributions ($p_{\text{in}} \in \{0.5, 0.9\}$, $p_{\text{out}} = 0.01$), sampling a fresh graph at every snapshot $t$. Tests tracking periodic distributional shifts rather than memorizing exact edges.
-3. **Delayed Cause-and-Effect**: At each snapshot $t$, base nodes $\{1, \dots, N-1\}$ form a random cause graph $G_t^{(c)} \sim \text{ER}(N-1, p)$. For $t \ge \ell$, every node active in $G_{t-\ell}^{(c)}$ connects to the memory node `0`. Passing `test_inductive_ratio > 0` partitions base nodes into disjoint transductive and inductive pools and appends a 4th inductive test split via `MultiTemporalSplit` with a clean causal buffer reset (zero transductive leakage).
+3. **Delayed Cause-and-Effect**: At each snapshot $t$, base nodes $\{1, \dots, N-1\}$ form a random cause graph $G_t^{(c)} \sim \text{ER}(N-1, p)$. For $t \ge \ell$, every node active in $G_{t-\ell}^{(c)}$ connects to the memory node `0`. Passing `test_inductive_ratio > 0` partitions base nodes into disjoint transductive and inductive pools and appends a 4th `'test_inductive'` split with a clean causal buffer reset (zero transductive leakage).
 4. **Long-Range Spatio-Temporal**: At every snapshot $t$ (including $t = 0$), $P$ vertex-disjoint paths of length $d$ are sampled uniformly without replacement from intermediate nodes $\{2, \dots, N-1\}$ starting at source node `1`. For $t \ge \ell$, target node `0` connects to the $P$ path endpoints from snapshot $t - \ell$.
 
-## Loading T-GRAB Datasets
+## Loading T-GRAB Datasets & Metadata
 
-Generate any T-GRAB benchmark dataset directly with `DGData.from_tgrab`:
+Generate any T-GRAB benchmark dataset directly with `DGData.from_tgrab`, then inspect its attached `TGRABMetadata` via `get_tgrab_metadata` and construct bounded per-split `DGraph` views via `slice_tgrab_splits`:
 
 ```python
 from tgm.data import DGData
+from tgm.data.tgrab import get_tgrab_metadata, slice_tgrab_splits
 
 # 1. Deterministic periodicity: k=2 patterns repeated n=4 snapshots each
 det_data = DGData.from_tgrab('tgrab-periodicity-det-k2-n4', seed=0)
-train_data, val_data, test_data = det_data.split()
+det_meta = get_tgrab_metadata(det_data)
+det_splits = slice_tgrab_splits(det_data)  # {'train', 'val', 'test'} DGraph views
 
 # 2. Stochastic periodicity: k=4 SBM distributions with p_in=0.9
 sto_data = DGData.from_tgrab('tgrab-periodicity-sto-k4-n1-p0.9', seed=0)
 
 # 3. Delayed Cause-and-Effect: transductive (3-way) vs Table 4 inductive (4-way)
 ce_trans = DGData.from_tgrab('tgrab-cause-effect-l16', seed=0)
-train_ce, val_ce, test_ce = ce_trans.split()
 
 ce_ind = DGData.from_tgrab(
     'tgrab-cause-effect-l16',
@@ -46,36 +47,49 @@ ce_ind = DGData.from_tgrab(
     p_inductive=0.02,
     seed=0,
 )
-train_i, val_i, test_i, test_inductive = ce_ind.split()
+ce_meta = get_tgrab_metadata(ce_ind)
+ce_splits = slice_tgrab_splits(ce_ind)  # {'train', 'val', 'test', 'test_inductive'}
+# Scheduled inductive warm-up: eval starts at test_inductive_start + lag
+ind_eval_start = ce_meta.eval_start_for('test_inductive')
 
 # 4. Long-Range Spatio-Temporal: lag=4, distance=2, P=3 paths
 lr_data = DGData.from_tgrab('tgrab-long-range-l4-d2', seed=0)
 ```
 
-> **Note**: Unlike TGB datasets, T-GRAB datasets are generated deterministically on the fly using an isolated `numpy.random.Generator(seed)` (never mutating global RNG state), emit both `(u, v)` and `(v, u)` by default (`undirected=True`), attach identity `static_node_x` ($I_N$) and constant `1.0` `edge_x`, and allow overriding their default split via `data.split(custom_strategy)`.
+> **Note (Configured `meta.num_nodes` vs. observed `DGData.num_nodes`)**: TGM's `DGData.num_nodes` is computed from observed event IDs (`max(observed_id) + 1`), not from a fixed graph size. When `include_node_features=False` and a sparse draw leaves high-ID nodes isolated (e.g., `DGData.from_tgrab('tgrab-periodicity-det-k2-n1', seed=10, include_node_features=False)`), `data.num_nodes` can be strictly smaller than the configured node count $N$ (e.g., `99` instead of `100`). Always use `get_tgrab_metadata(data).num_nodes` (or `TGRABEvaluator.from_metadata(meta)`) when sizing node tables or evaluation pair grids.
+
+> **Note (`slice_tgrab_splits` vs. `DGData.split()`)**: All T-GRAB generators attach a canonical `TGRABSplit` (a `MultiTemporalSplit` subclass carrying `TGRABMetadata`). Calling `data.split()` materializes separate `DGData` splits whose observed timestamp span shrinks to `[min_edge_time, max_edge_time]`, and raises `EmptyGraphError` (naming the empty split) if any split interval has zero edges. For snapshot-aligned T-GRAB evaluation, prefer `slice_tgrab_splits(data)`, which returns bounded `DGraph.slice_time(start, end)` views preserving leading/trailing empty snapshots and completely empty splits. Custom split overrides remain supported via `data.split(custom_strategy)`.
+
+> **Note**: Unlike TGB datasets, T-GRAB datasets are generated deterministically on the fly using an isolated `numpy.random.Generator(seed)` (never mutating global RNG state), emit both `(u, v)` and `(v, u)` by default (`undirected=True`), and attach identity `static_node_x` ($I_N$) and constant `1.0` `edge_x`.
 
 ## DTDG vs CTDG Data Loading
 
-All T-GRAB generators default to `time_delta='s'` with integer snapshot timestamps $t \in \{0, 1, \dots, T-1\}$. Empty snapshots emit zero edge events rather than injecting fake `(0, 0)` self-loops. This enables seamless iteration in **both** paradigms using `DGraph` and `DGDataLoader`:
+All T-GRAB generators default to `time_delta='s'` with integer snapshot timestamps $t \in \{0, 1, \dots, T-1\}$. Empty snapshots emit zero edge events rather than injecting fake `(0, 0)` self-loops. Use bounded views from `slice_tgrab_splits` to iterate cleanly:
 
 ```python
 from tgm import DGraph
 from tgm.data import DGData, DGDataLoader
+from tgm.data.tgrab import slice_tgrab_splits
 
 full_data = DGData.from_tgrab('tgrab-long-range-l4-d2', seed=0)
-train_data, val_data, test_data = full_data.split()
-test_dg = DGraph(test_data)
 
-# DTDG mode: exactly 1 snapshot per batch, preserving empty snapshots
+# Canonical DTDG mode for T-GRAB evaluation:
+# bounded slice_tgrab_splits views preserve leading/trailing/interior empty snapshots
+splits = slice_tgrab_splits(full_data)
+test_dg = splits['test']
 dtdg_loader = DGDataLoader(
     test_dg, batch_size=1, batch_unit='s', on_empty=None
 )
 
-# CTDG mode: fixed-size event batches ordered chronologically
+# CTDG event-stream iteration on a materialized DGData split
+# (training/streaming utilities only—see warning below)
+_, _, test_data = full_data.split()
 ctdg_loader = DGDataLoader(
-    test_dg, batch_size=200, batch_unit='r'
+    DGraph(test_data), batch_size=200, batch_unit='r'
 )
 ```
+
+> **Warning (Do not use `batch_unit='r'` for T-GRAB benchmark evaluation)**: Event-count batching (`batch_size=200, batch_unit='r'`) splits edges that share the same snapshot timestamp across consecutive batch boundaries. It must **not** be used for T-GRAB benchmark evaluation: Paper §2 requires snapshot-aligned predict-then-update evaluation over complete scheduled snapshots (`batch_size=1, batch_unit='s', on_empty=None` on bounded `slice_tgrab_splits` views).
 
 ## Evaluating with `TGRABEvaluator`
 
@@ -84,47 +98,69 @@ T-GRAB evaluates dynamic link prediction via snapshot-averaged binary F1 (thresh
 - **Periodicity**: all $N(N - 1)$ off-diagonal pairs, plus **change-point F1** at pattern transitions (`timestamp > 0 and timestamp % n == 0`).
 - **Cause-and-Effect** and **Long-Range**: all $2(N - 1)$ off-diagonal pairs incident to node `0`.
 
+The canonical evaluation flow uses `get_tgrab_metadata`, `slice_tgrab_splits`, `TGRABEvaluator.from_metadata`, and `eval_start_time = meta.eval_start_for(split_name)` so warm-up snapshots still update online state without polluting scores:
+
 ```python
-from tgm import DGraph
 from tgm.data import DGData, DGDataLoader
-from tgm.data.tgrab import TGRABEvaluator, build_tgrab_targets
+from tgm.data.tgrab import (
+    TGRABEvaluator,
+    build_tgrab_targets,
+    get_tgrab_metadata,
+    slice_tgrab_splits,
+)
 from tgm.nn import EdgeBankPredictor
 
-dataset = 'tgrab-periodicity-det-k2-n4'
-full_data = DGData.from_tgrab(dataset, seed=0)
-num_nodes = int(full_data.static_node_x.shape[0])
-train_data, val_data, test_data = full_data.split()
+dataset = 'tgrab-cause-effect-l16'
+full_data = DGData.from_tgrab(
+    dataset,
+    p=0.002,
+    test_inductive_ratio=0.1,
+    test_inductive_node_ratio=0.1,
+    p_inductive=0.02,
+    seed=0,
+)
+meta = get_tgrab_metadata(full_data)
+splits = slice_tgrab_splits(full_data)
 
-train_dg = DGraph(train_data)
-test_dg = DGraph(test_data)
-test_loader = DGDataLoader(test_dg, batch_size=1, batch_unit='s', on_empty=None)
-
-train_batch = train_dg.materialize(materialize_features=False)
+train_batch = splits['train'].materialize(materialize_features=False)
 model = EdgeBankPredictor(
     train_batch.edge_src,
     train_batch.edge_dst,
     train_batch.edge_time,
-    N=num_nodes,
+    N=meta.num_nodes,
     memory_mode='unlimited',
 )
-
-evaluator = TGRABEvaluator(
-    task=dataset, num_nodes=num_nodes, threshold=0.5, period_repeat=4
-)
+evaluator = TGRABEvaluator.from_metadata(meta, threshold=0.5)
 eval_src, eval_dst = evaluator.eval_pairs()
 
-for timestamp, batch in enumerate(test_loader, start=test_dg.start_time):
-    y_pred = model(eval_src, eval_dst)
-    y_true = build_tgrab_targets(
-        eval_src, eval_dst, batch.edge_src, batch.edge_dst, num_nodes
-    )
-    evaluator.update(y_pred, y_true, timestamp=timestamp)
-    if batch.edge_src.numel() > 0:
-        model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+for split_name in ('val', 'test', 'test_inductive'):
+    evaluator.reset()
+    split_dg = splits[split_name]
+    eval_start_time = meta.eval_start_for(split_name)
+    loader = DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)
 
-print(evaluator.compute())
-# {'f1': ..., 'precision': ..., 'recall': ..., 'accuracy': ..., 'change_point_f1': ...}
+    for timestamp, batch in enumerate(loader, start=split_dg.start_time):
+        if timestamp >= eval_start_time:
+            y_pred = model(eval_src, eval_dst)
+            y_true = build_tgrab_targets(
+                eval_src, eval_dst, batch.edge_src, batch.edge_dst, meta.num_nodes
+            )
+            evaluator.update(y_pred, y_true, timestamp=timestamp)
+        if batch.edge_src.numel() > 0:
+            model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+
+    print(split_name, evaluator.compute())
 ```
+
+## Benchmark Comparability & Protocol Notes
+
+When comparing numbers against published T-GRAB tables or upstream scripts, note three explicit protocol differences:
+
+1. **Paper-text defaults vs. upstream scripts & HuggingFace release (`Gilestel/T-GRAB`)**:
+    - **Cause-and-Effect ($\mathcal{C}\mathcal{E}$)**: `generate_cause_effect()` defaults follow the paper text (`p=0.01`, 80/10/10 transductive split, `test_inductive_ratio=0.0`). The upstream T-GRAB generation scripts and HuggingFace release (`Gilestel/T-GRAB`) use `p=0.002`, a 70/10/10/10 split (`test_inductive_ratio=0.1`, `test_inductive_node_ratio=0.1`, `p_inductive=0.02`, 90 transductive + 10 inductive base nodes), and include 106 sentinel self-loops on empty snapshots (which TGM omits in favor of clean empty snapshots).
+    - **Long-Range ($\mathcal{L}\mathcal{R}$)**: `generate_long_range()` defaults to `num_nodes=102` (100 intermediate nodes plus target node `0` and source node `1` per the paper text), whereas the upstream scripts and HuggingFace release use `num_nodes=100` (98 intermediate nodes). Pass `num_nodes=100` to match that configuration, or load the released CSVs directly via `DGData.from_csv` / `DGData.from_pandas` for bit-for-bit comparison against published CSV runs.
+2. **Online vs. frozen EdgeBank memory**: `examples/linkproppred/tgrab/edgebank.py` updates EdgeBank memory online after each snapshot across `val`, `test`, and `test_inductive` (including during warm-up), following the general online predict-then-update protocol of Paper §2. By contrast, upstream `T-GRAB/train/CTDG/link_pred/edgebank.py` kept EdgeBank memory frozen after the training split.
+3. **Eligible empty-snapshot scoring convention**: `TGRABEvaluator` scores every eligible snapshot at or after `eval_start_for(split_name)`—including empty snapshots—using `zero_division=0.0`, matching upstream DTDG and EdgeBank evaluation. Note that the upstream CTDG neural trainer (`MemoryNodeTrainer`) additionally skips snapshots where memory node `0` has no active edges.
 
 ## Running Pre-packaged Scripts
 
@@ -139,19 +175,18 @@ python examples/linkproppred/tgrab/edgebank.py \
     --seed 1337
 ```
 
-Try fixed-window memory or inductive Cause-and-Effect evaluation:
+Try fixed-window memory or Table 4 / upstream-release 4-way inductive Cause-and-Effect evaluation:
 
 ```bash
 python examples/linkproppred/tgrab/edgebank.py \
-    --dataset tgrab-cause-effect-l1 \
-    --memory-mode fixed \
-    --window-ratio 0.01 \
-    --inductive
+    --dataset tgrab-cause-effect-l256 \
+    --inductive \
+    --seed 0
 ```
 
 ### Fast Correctness Verification Script
 
-TGM also ships a fast (<10s), zero-ML-training verification script that validates all paper Tables 1/3/4/5 & Appendix E.2 shapes and edge counts, exact mathematical invariants across all four task families, DTDG + CTDG loader compatibility, and exact oracle `F1 == 1.0`:
+TGM also ships a fast (<5s), zero-ML-training verification script that validates all paper Tables 1/3/4/5 & Appendix E.2 shapes and edge counts, exact mathematical invariants across all four task families, bounded scheduled snapshot iteration and empty-split `EmptyGraphError` handling, inductive warm-up exclusion against an independent Python-set EdgeBank reference, configured `num_nodes` preservation without node features, and exact oracle `F1 == 1.0`:
 
 ```bash
 uv run python examples/linkproppred/tgrab/verify_tgrab.py

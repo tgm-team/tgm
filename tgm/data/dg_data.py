@@ -1200,8 +1200,8 @@ class DGData:
                 default parameters (e.g., `seed`, `num_nodes`, `p`, `undirected`).
 
         Returns:
-            DGData: Generated synthetic dataset with its canonical `_split_strategy`
-                configured.
+            DGData: Generated synthetic dataset with its canonical `TGRABSplit`
+                (carrying `TGRABMetadata`) configured on `_split_strategy`.
 
         Raises:
             ValueError: If `name` does not match a supported T-GRAB dataset pattern
@@ -1213,6 +1213,11 @@ class DGData:
               (`batch_unit='r'`).
             - Unlike TGB datasets, the default split strategy can be overridden by
               passing a custom `SplitStrategy` to `DGData.split()`.
+            - Use `get_tgrab_metadata(data)` to read configured `num_nodes`,
+              `num_snapshots`, `split_bounds`, and `eval_start_times` (note that
+              `DGData.num_nodes` returns `max(observed_id) + 1`), and
+              `slice_tgrab_splits(data)` to construct bounded per-split `DGraph`
+              views that preserve empty snapshots and empty splits.
         """
         from tgm.data.tgrab import load_tgrab
 

@@ -1,15 +1,23 @@
 import random
 import warnings
 from collections import defaultdict, deque
+from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
 import pytest
 import torch
 
 from tgm import DGraph, TimeDeltaDG
-from tgm.data import DGData, DGDataLoader, MultiTemporalSplit, TemporalSplit
+from tgm.data import (
+    DGData,
+    DGDataLoader,
+    MultiTemporalSplit,
+    TemporalSplit,
+    TGRABSplit,
+)
 from tgm.data.tgrab import (
     TGRABEvaluator,
+    TGRABMetadata,
     build_tgrab_targets,
     compute_tgrab_snapshot_metrics,
     generate_cause_effect,
@@ -17,7 +25,9 @@ from tgm.data.tgrab import (
     generate_periodicity_det,
     generate_periodicity_sto,
     get_tgrab_eval_pairs,
+    get_tgrab_metadata,
     load_tgrab,
+    slice_tgrab_splits,
 )
 from tgm.exceptions import EmptyGraphError
 
@@ -564,10 +574,23 @@ def test_periodicity_det_structure_splits_and_er_density():
         block_start = (t // n) * n
         assert by_t[t] == by_t[block_start]
 
-    # Exact split boundaries
+    # Exact split boundaries & TGRABSplit metadata
     val_time = n_tr * period_len
     test_time = (n_tr + n_val) * period_len
-    assert data._split_strategy == TemporalSplit(val_time=val_time, test_time=test_time)
+    expected_meta = TGRABMetadata(
+        task='periodicity',
+        num_nodes=num_nodes,
+        num_snapshots=expected_T,
+        split_names=('train', 'val', 'test'),
+        split_bounds=((0, val_time), (val_time, test_time), (test_time, expected_T)),
+        eval_start_times=(0, val_time, test_time),
+        undirected=True,
+        lag=None,
+        period_repeat=n,
+    )
+    assert isinstance(data._split_strategy, TGRABSplit)
+    assert data._split_strategy == TGRABSplit.from_metadata(expected_meta)
+    assert get_tgrab_metadata(data) == expected_meta
     train, val, test = data.split()
     assert int(train.time[0].item()) == 0
     assert int(train.time[-1].item()) == val_time - 1
@@ -731,13 +754,28 @@ def test_cause_effect_exact_causality_and_default_split():
         else:
             assert effect_neighbors == active_by_t[t - lag]
 
-    # Exact 80/10/10 default chronological split
+    # Exact 80/10/10 default chronological split & TGRABSplit metadata
     val_steps = int(0.1 * expected_T)
     test_steps = int(0.1 * expected_T)
     train_steps = expected_T - val_steps - test_steps
-    assert data._split_strategy == TemporalSplit(
-        val_time=train_steps, test_time=train_steps + val_steps
+    expected_meta = TGRABMetadata(
+        task='cause_effect',
+        num_nodes=num_nodes,
+        num_snapshots=expected_T,
+        split_names=('train', 'val', 'test'),
+        split_bounds=(
+            (0, train_steps),
+            (train_steps, train_steps + val_steps),
+            (train_steps + val_steps, expected_T),
+        ),
+        eval_start_times=(lag, train_steps, train_steps + val_steps),
+        undirected=True,
+        lag=lag,
+        period_repeat=None,
     )
+    assert isinstance(data._split_strategy, TGRABSplit)
+    assert data._split_strategy == TGRABSplit.from_metadata(expected_meta)
+    assert get_tgrab_metadata(data) == expected_meta
     train, val, test = data.split()
     assert int(train.time[-1].item()) < train_steps
     assert train_steps <= int(val.time[0].item())
@@ -766,6 +804,7 @@ def test_cause_effect_inductive_four_way_no_transductive_leakage():
         seed=0,
     )
     assert isinstance(data._split_strategy, MultiTemporalSplit)
+    assert isinstance(data._split_strategy, TGRABSplit)
     splits = data.split()
     assert len(splits) == 4
     train, val, test, test_inductive = splits
@@ -775,9 +814,35 @@ def test_cause_effect_inductive_four_way_no_transductive_leakage():
     ind_steps = int(0.2 * expected_T)
     train_steps = expected_T - val_steps - test_steps - ind_steps
     ind_start = train_steps + val_steps + test_steps
-    assert data._split_strategy == MultiTemporalSplit(
-        (train_steps, train_steps + val_steps, ind_start)
+    expected_meta = TGRABMetadata(
+        task='cause_effect',
+        num_nodes=num_nodes,
+        num_snapshots=expected_T,
+        split_names=('train', 'val', 'test', 'test_inductive'),
+        split_bounds=(
+            (0, train_steps),
+            (train_steps, train_steps + val_steps),
+            (train_steps + val_steps, ind_start),
+            (ind_start, expected_T),
+        ),
+        eval_start_times=(lag, train_steps, train_steps + val_steps, ind_start + lag),
+        undirected=True,
+        lag=lag,
+        period_repeat=None,
     )
+    assert data._split_strategy == TGRABSplit.from_metadata(expected_meta)
+    assert data._split_strategy.split_times == (
+        train_steps,
+        train_steps + val_steps,
+        ind_start,
+    )
+    assert data._split_strategy.split_names == (
+        'train',
+        'val',
+        'test',
+        'test_inductive',
+    )
+    assert get_tgrab_metadata(data) == expected_meta
 
     trans_pool = set(range(1, 25))
     ind_pool = set(range(25, 31))
@@ -1194,3 +1259,395 @@ def test_tgrab_evaluator_oracle_change_points_and_reset():
         TGRABEvaluator(task='periodicity', num_nodes=10, period_repeat=0)
     with pytest.raises(ValueError):
         TGRABEvaluator(task='periodicity', num_nodes=10, threshold=-0.1)
+
+
+# ---------------------------------------------------------------------------
+# 10. TGRABMetadata, TGRABSplit, slice_tgrab_splits, and Astra edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_tgrab_metadata_validation_and_helpers():
+    meta = TGRABMetadata(
+        task='cause_effect',
+        num_nodes=101,
+        num_snapshots=100,
+        split_names=('train', 'val', 'test'),
+        split_bounds=((0, 80), (80, 90), (90, 100)),
+        eval_start_times=(4, 80, 90),
+        undirected=True,
+        lag=4,
+        period_repeat=None,
+    )
+    assert meta.bounds_for('train') == (0, 80)
+    assert meta.bounds_for('val') == (80, 90)
+    assert meta.bounds_for('test') == (90, 100)
+    assert meta.eval_start_for('train') == 4
+    assert meta.eval_start_for('val') == 80
+    assert meta.eval_start_for('test') == 90
+
+    with pytest.raises(KeyError):
+        meta.bounds_for('test_inductive')
+    with pytest.raises(KeyError):
+        meta.eval_start_for('test_inductive')
+    with pytest.raises(FrozenInstanceError):
+        meta.num_nodes = 50  # type: ignore[misc]
+
+    # Invalid metadata field validations
+    base = dict(
+        task='periodicity',
+        num_nodes=10,
+        num_snapshots=12,
+        split_names=('train', 'val', 'test'),
+        split_bounds=((0, 8), (8, 10), (10, 12)),
+        eval_start_times=(0, 8, 10),
+        undirected=True,
+        lag=None,
+        period_repeat=2,
+    )
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'task': 'invalid'})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'num_nodes': 1})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'num_snapshots': 0})  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        TGRABMetadata(**{**base, 'undirected': 1})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'lag': 0})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'period_repeat': 0})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'split_names': ()})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'split_names': ['train', 'val', 'test']})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'split_names': ('train', '', 'test')})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'split_names': ('train', 'val', 'train')})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'split_bounds': ((0, 8), (8, 12))})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(**{**base, 'eval_start_times': (0, 8)})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABMetadata(
+            **{**base, 'split_bounds': ((0, 8, 9), (8, 10), (10, 12))}  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        TGRABMetadata(
+            **{**base, 'split_bounds': ((1, 8), (8, 10), (10, 12))}  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        TGRABMetadata(
+            **{**base, 'split_bounds': ((0, 8), (8, 8), (8, 12))}  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        TGRABMetadata(
+            **{**base, 'eval_start_times': (8, 8, 10)}  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        TGRABMetadata(
+            **{**base, 'split_bounds': ((0, 8), (8, 10), (10, 11))}  # type: ignore[arg-type]
+        )
+
+
+def test_tgrab_split_validation_metadata_helpers_and_clone_override():
+    data = generate_long_range(
+        lag=2, distance=2, num_paths=2, num_nodes=14, num_effect_steps=20, seed=0
+    )
+    meta = get_tgrab_metadata(data)
+    assert isinstance(data._split_strategy, TGRABSplit)
+    assert isinstance(data._split_strategy, MultiTemporalSplit)
+
+    # Direct TGRABSplit construction defaults split_names to meta.split_names
+    expected_times = tuple(end for _, end in meta.split_bounds[:-1])
+    direct = TGRABSplit(split_times=expected_times, metadata=meta)
+    assert direct == data._split_strategy
+    assert direct.split_names == meta.split_names
+    assert direct.drop_empty is False
+
+    # dataclasses.replace works cleanly
+    dropped_strategy = replace(direct, drop_empty=True)
+    assert dropped_strategy.drop_empty is True
+    assert dropped_strategy.metadata == meta
+
+    # Validation errors on TGRABSplit & TGRABSplit.from_metadata
+    with pytest.raises(TypeError):
+        TGRABSplit(split_times=expected_times, metadata='not-meta')  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        TGRABSplit.from_metadata('not-meta')  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABSplit(
+            split_times=(expected_times[0] + 1, expected_times[1]), metadata=meta
+        )
+    with pytest.raises(ValueError):
+        TGRABSplit(
+            split_times=expected_times,
+            split_names=('a', 'b', 'c'),
+            metadata=meta,
+        )
+
+    # get_tgrab_metadata error paths
+    with pytest.raises(TypeError):
+        get_tgrab_metadata('not-dg-data')  # type: ignore[arg-type]
+    raw = DGData.from_raw(
+        edge_time=torch.LongTensor([0, 1, 2]),
+        edge_index=torch.IntTensor([[0, 1], [1, 2], [2, 0]]),
+    )
+    with pytest.raises(ValueError):
+        get_tgrab_metadata(raw)
+    tr, _, _ = data.split()
+    with pytest.raises(ValueError):
+        get_tgrab_metadata(tr)
+
+    # data.clone() preserves TGRABSplit & TGRABMetadata; custom split override works
+    cloned = data.clone()
+    assert isinstance(cloned._split_strategy, TGRABSplit)
+    assert get_tgrab_metadata(cloned) == meta
+    custom_splits = data.split(TemporalSplit(val_time=5, test_time=10))
+    assert len(custom_splits) == 3
+
+    # TGRABEvaluator.from_metadata error paths and undirected=False support
+    with pytest.raises(TypeError):
+        TGRABEvaluator.from_metadata('not-meta')  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TGRABEvaluator.from_metadata(meta, threshold=1.5)
+    ce_dir = generate_cause_effect(
+        lag=2, num_nodes=12, p=0.25, num_effect_steps=20, undirected=False, seed=0
+    )
+    ce_eval = TGRABEvaluator.from_metadata(get_tgrab_metadata(ce_dir), threshold=0.3)
+    assert ce_eval.task == 'cause_effect'
+    assert ce_eval.num_nodes == 12
+    assert ce_eval.undirected is False
+    assert ce_eval.period_repeat is None
+    assert ce_eval.threshold == 0.3
+    c_src, _ = ce_eval.eval_pairs()
+    assert c_src.numel() == 11
+
+
+def test_eval_start_times_and_scheduled_snapshots_across_all_tasks():
+    cases = [
+        (
+            generate_periodicity_det(
+                k=2,
+                n=3,
+                num_nodes=16,
+                p=0.25,
+                num_train_periods=2,
+                num_val_periods=1,
+                num_test_periods=1,
+                seed=0,
+            ),
+            'periodicity',
+            24,
+            ('train', 'val', 'test'),
+            ((0, 12), (12, 18), (18, 24)),
+            (0, 12, 18),
+            None,
+            3,
+        ),
+        (
+            generate_periodicity_sto(
+                k=2,
+                n=2,
+                num_nodes=16,
+                p_in=0.8,
+                p_out=0.05,
+                num_train_periods=3,
+                num_val_periods=1,
+                num_test_periods=1,
+                seed=0,
+            ),
+            'periodicity',
+            20,
+            ('train', 'val', 'test'),
+            ((0, 12), (12, 16), (16, 20)),
+            (0, 12, 16),
+            None,
+            2,
+        ),
+        (
+            generate_cause_effect(
+                lag=4, num_nodes=20, p=0.15, num_effect_steps=46, seed=0
+            ),
+            'cause_effect',
+            50,
+            ('train', 'val', 'test'),
+            ((0, 40), (40, 45), (45, 50)),
+            (4, 40, 45),
+            4,
+            None,
+        ),
+        (
+            generate_cause_effect(
+                lag=3,
+                num_nodes=21,
+                p=0.15,
+                num_effect_steps=47,
+                val_ratio=0.1,
+                test_ratio=0.1,
+                test_inductive_ratio=0.2,
+                test_inductive_node_ratio=0.2,
+                p_inductive=0.3,
+                seed=0,
+            ),
+            'cause_effect',
+            50,
+            ('train', 'val', 'test', 'test_inductive'),
+            ((0, 30), (30, 35), (35, 40), (40, 50)),
+            (3, 30, 35, 43),
+            3,
+            None,
+        ),
+        (
+            generate_long_range(
+                lag=3,
+                distance=2,
+                num_paths=2,
+                num_nodes=20,
+                num_effect_steps=47,
+                seed=0,
+            ),
+            'long_range',
+            50,
+            ('train', 'val', 'test'),
+            ((0, 40), (40, 45), (45, 50)),
+            (3, 40, 45),
+            3,
+            None,
+        ),
+    ]
+
+    for (
+        data,
+        exp_task,
+        exp_T,
+        exp_names,
+        exp_bounds,
+        exp_eval_starts,
+        exp_lag,
+        exp_period_repeat,
+    ) in cases:
+        meta = get_tgrab_metadata(data)
+        assert meta.task == exp_task
+        assert meta.num_snapshots == exp_T
+        assert meta.split_names == exp_names
+        assert meta.split_bounds == exp_bounds
+        assert meta.eval_start_times == exp_eval_starts
+        assert meta.lag == exp_lag
+        assert meta.period_repeat == exp_period_repeat
+
+        splits = slice_tgrab_splits(data)
+        assert tuple(splits.keys()) == exp_names
+        total_snaps = 0
+        total_edges = 0
+        for name in exp_names:
+            start, end = meta.bounds_for(name)
+            dg_split = splits[name]
+            assert dg_split.start_time == start
+            assert dg_split.end_time == end - 1
+            batches = list(
+                DGDataLoader(dg_split, batch_size=1, batch_unit='s', on_empty=None)
+            )
+            assert len(batches) == end - start
+            total_snaps += len(batches)
+            total_edges += sum(b.edge_src.numel() for b in batches)
+        assert total_snaps == exp_T
+        assert total_edges == data.edge_index.shape[0]
+
+
+def test_astra_sparse_inductive_scheduled_snapshots_and_empty_split():
+    # (a) Sparse inductive regime with leading & trailing empty snapshots
+    data = DGData.from_tgrab(
+        'tgrab-cause-effect-l1',
+        p=0.002,
+        test_inductive_ratio=0.1,
+        test_inductive_node_ratio=0.1,
+        p_inductive=0.02,
+        seed=0,
+    )
+    meta = get_tgrab_metadata(data)
+    assert meta.num_snapshots == 4001
+    assert meta.split_bounds == ((0, 2801), (2801, 3201), (3201, 3601), (3601, 4001))
+    assert meta.eval_start_for('test_inductive') == 3602  # scheduled 3601 + lag(1)
+
+    _, _, _, ind_data = data.split()
+    assert int(ind_data.time[0].item()) == 3609
+    assert int(ind_data.time[-1].item()) == 3998
+
+    # Bounded slice preserves all 400 scheduled snapshots [3601, 4001), not 390
+    splits = slice_tgrab_splits(data)
+    ind_dg = splits['test_inductive']
+    assert ind_dg.start_time == 3601
+    assert ind_dg.end_time == 4000
+    ind_batches = list(
+        DGDataLoader(ind_dg, batch_size=1, batch_unit='s', on_empty=None)
+    )
+    assert len(ind_batches) == 400
+    for idx, batch in enumerate(ind_batches):
+        if batch.edge_src.numel() > 0:
+            assert (batch.edge_time == 3601 + idx).all()
+    assert sum(b.edge_src.numel() for b in ind_batches) == ind_data.edge_index.shape[0]
+
+    # (b) Completely empty 4th split (p_inductive=0.0)
+    empty_ind_data = DGData.from_tgrab(
+        'tgrab-cause-effect-l1',
+        p=0.002,
+        test_inductive_ratio=0.1,
+        test_inductive_node_ratio=0.1,
+        p_inductive=0.0,
+        seed=0,
+    )
+    empty_meta = get_tgrab_metadata(empty_ind_data)
+    assert int(empty_ind_data.time.max().item()) < 3601
+
+    # Default data.split() raises EmptyGraphError naming 'test_inductive'
+    with pytest.raises(EmptyGraphError) as exc_info:
+        empty_ind_data.split()
+    assert 'test_inductive' in str(exc_info.value)
+    assert '[3601, inf)' in str(exc_info.value)
+
+    # Explicit drop_empty=True returns the 3 non-empty splits
+    three_splits = empty_ind_data.split(
+        TGRABSplit.from_metadata(empty_meta, drop_empty=True)
+    )
+    assert len(three_splits) == 3
+
+    # Bounded slice yields 400 empty DGBatches without crashing
+    empty_splits = slice_tgrab_splits(empty_ind_data)
+    empty_ind_dg = empty_splits['test_inductive']
+    assert empty_ind_dg.start_time == 3601
+    assert empty_ind_dg.end_time == 4000
+    assert empty_ind_dg.num_edge_events == 0
+    empty_batches = list(
+        DGDataLoader(empty_ind_dg, batch_size=1, batch_unit='s', on_empty=None)
+    )
+    assert len(empty_batches) == 400
+    assert all(b.edge_src.numel() == 0 for b in empty_batches)
+    assert (
+        list(DGDataLoader(empty_ind_dg, batch_size=1, batch_unit='s', on_empty='skip'))
+        == []
+    )
+
+
+def test_astra_configured_num_nodes_without_node_features():
+    # (c) Isolated highest-ID node with include_node_features=False:
+    # data.num_nodes == 99 (max observed ID + 1), while metadata.num_nodes == 100
+    data = DGData.from_tgrab(
+        'tgrab-periodicity-det-k2-n1', seed=10, include_node_features=False
+    )
+    assert data.static_node_x is None
+    assert data.num_nodes == 99
+
+    meta = get_tgrab_metadata(data)
+    assert meta.num_nodes == 100
+    assert meta.period_repeat == 1
+
+    evaluator = TGRABEvaluator.from_metadata(meta)
+    assert evaluator.task == 'periodicity'
+    assert evaluator.num_nodes == 100
+    assert evaluator.period_repeat == 1
+    assert evaluator.undirected is True
+
+    eval_src, eval_dst = evaluator.eval_pairs()
+    assert eval_src.numel() == 9900
+    assert eval_dst.numel() == 9900

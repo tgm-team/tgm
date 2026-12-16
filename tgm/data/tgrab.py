@@ -1,16 +1,49 @@
+r"""T-GRAB synthetic benchmark generators, metadata, split strategy, and evaluation utilities.
+
+Notes:
+    - **Configured vs. observed node count**: TGM's `DGData.num_nodes` returns
+      `max(observed_node_id) + 1`, which can be strictly smaller than the configured
+      node count $N$ when `include_node_features=False` and high-ID nodes are
+      isolated in a sparse graph. Always use `get_tgrab_metadata(data).num_nodes`
+      (or `TGRABEvaluator.from_metadata(...)`) when building evaluation pair grids
+      or node embedding tables of size $N$.
+    - **Snapshot-aligned evaluation & warm-up**: `DGData.split()` materializes
+      separate `DGData` splits whose observed timestamp span shrinks to
+      `[min_edge_time, max_edge_time]` and raises `EmptyGraphError` if any split
+      interval contains zero edges. To preserve all scheduled snapshots—including
+      leading/trailing empty snapshots and completely empty splits—use
+      `slice_tgrab_splits(data)` with
+      `DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)` and
+      score only timestamps `t >= meta.eval_start_for(split_name)` (which skips
+      the $\ell$-step warm-up at the start of `'train'` and at the scheduled
+      `test_inductive_start` boundary of `'test_inductive'`).
+    - **Paper-text defaults vs. upstream scripts / HuggingFace release**:
+      `generate_cause_effect()` defaults follow the T-GRAB paper text
+      (`p=0.01`, 80/10/10 transductive split with `test_inductive_ratio=0.0`),
+      whereas the upstream T-GRAB scripts and HuggingFace release use
+      `p=0.002` with a 70/10/10/10 split (`test_inductive_ratio=0.1`,
+      `test_inductive_node_ratio=0.1`, `p_inductive=0.02`). Similarly,
+      `generate_long_range()` defaults to `num_nodes=102` (100 intermediate
+      nodes plus target node `0` and source node `1` per the paper text),
+      whereas the upstream scripts / HuggingFace release use `num_nodes=100`
+      (98 intermediate nodes). Pass explicit keyword overrides to reproduce
+      either configuration.
+"""
+
 from __future__ import annotations
 
 import math
 import re
-from typing import Any, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Optional, Tuple
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from tgm.core import TimeDeltaDG
+from tgm.core import DGraph, TimeDeltaDG
 from tgm.data.dg_data import DGData
-from tgm.data.split import MultiTemporalSplit, SplitStrategy, TemporalSplit
+from tgm.data.split import MultiTemporalSplit, SplitStrategy
 from tgm.exceptions import EmptyGraphError
 
 _PERIODICITY_DET_RE = re.compile(
@@ -37,6 +70,317 @@ def _validate_probability(value: float, name: str) -> None:
         raise TypeError(f'{name} must be a float in [0, 1], got {type(value).__name__}')
     if math.isnan(value) or not (0.0 <= float(value) <= 1.0):
         raise ValueError(f'{name} must be in [0, 1], got {value}')
+
+
+@dataclass(frozen=True)
+class TGRABMetadata:
+    r"""Immutable metadata describing a generated T-GRAB benchmark dataset.
+
+    Preserves the configured graph size, full scheduled snapshot timeline,
+    canonical half-open split bounds, and per-split first eligible scoring
+    timestamps independently of sparse edge realizations or `static_node_x`.
+
+    Attributes:
+        task (str): Canonical task family (`'periodicity'`, `'cause_effect'`, or
+            `'long_range'`).
+        num_nodes (int): Exact configured node count $N$, independent of
+            `static_node_x` or whether high-ID nodes are isolated in observed edges.
+        num_snapshots (int): Total number of scheduled snapshots $T$, covering
+            integer timestamps `[0, T)`.
+        split_names (Tuple[str, ...]): Ordered split names:
+            `('train', 'val', 'test')` or
+            `('train', 'val', 'test', 'test_inductive')`.
+        split_bounds (Tuple[Tuple[int, int], ...]): Contiguous half-open
+            `[start, end)` intervals covering `[0, num_snapshots)`.
+        eval_start_times (Tuple[int, ...]): Per-split first eligible scoring
+            timestamp:
+            - Periodicity: `(0, val_start, test_start)`
+            - Cause-and-Effect & Long-Range: `(lag, val_start, test_start)` or
+              `(lag, val_start, test_start, test_inductive_start + lag)`, where
+              `test_inductive_start` is always the scheduled split boundary
+              rather than the first observed inductive edge.
+        undirected (bool): Whether each undirected edge is emitted in both
+            directions `(u, v)` and `(v, u)`. Defaults to True.
+        lag (Optional[int]): Temporal lag $\ell$ for Cause-and-Effect and
+            Long-Range tasks; `None` for Periodicity. Defaults to None.
+        period_repeat (Optional[int]): Pattern repetition count $n$ for
+            Periodicity tasks; `None` for Cause-and-Effect and Long-Range.
+            Defaults to None.
+    """
+
+    task: str
+    num_nodes: int
+    num_snapshots: int
+    split_names: Tuple[str, ...]
+    split_bounds: Tuple[Tuple[int, int], ...]
+    eval_start_times: Tuple[int, ...]
+    undirected: bool = True
+    lag: Optional[int] = None
+    period_repeat: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if self.task not in ('periodicity', 'cause_effect', 'long_range'):
+            raise ValueError(
+                'task must be one of ("periodicity", "cause_effect", "long_range"), '
+                f'got {self.task!r}'
+            )
+        _validate_int(self.num_nodes, 'num_nodes', minimum=2)
+        _validate_int(self.num_snapshots, 'num_snapshots', minimum=1)
+        if not isinstance(self.undirected, bool):
+            raise TypeError(
+                f'undirected must be a bool, got {type(self.undirected).__name__}'
+            )
+        if self.lag is not None:
+            _validate_int(self.lag, 'lag', minimum=1)
+        if self.period_repeat is not None:
+            _validate_int(self.period_repeat, 'period_repeat', minimum=1)
+
+        if not isinstance(self.split_names, tuple) or not self.split_names:
+            raise ValueError('split_names must be a non-empty tuple of strings')
+        if any(not isinstance(name, str) or not name for name in self.split_names):
+            raise ValueError(
+                f'split_names must contain non-empty strings, got {self.split_names}'
+            )
+        if len(set(self.split_names)) != len(self.split_names):
+            raise ValueError(f'split_names must be unique, got {self.split_names}')
+
+        n_splits = len(self.split_names)
+        if (
+            not isinstance(self.split_bounds, tuple)
+            or len(self.split_bounds) != n_splits
+        ):
+            raise ValueError(
+                f'split_bounds must be a tuple of length {n_splits}, '
+                f'got {self.split_bounds!r}'
+            )
+        if (
+            not isinstance(self.eval_start_times, tuple)
+            or len(self.eval_start_times) != n_splits
+        ):
+            raise ValueError(
+                f'eval_start_times must be a tuple of length {n_splits}, '
+                f'got {self.eval_start_times!r}'
+            )
+
+        expected_start = 0
+        for name, bounds, eval_start in zip(
+            self.split_names, self.split_bounds, self.eval_start_times
+        ):
+            if not isinstance(bounds, tuple) or len(bounds) != 2:
+                raise ValueError(
+                    f'split_bounds entry for {name!r} must be a (start, end) tuple, '
+                    f'got {bounds!r}'
+                )
+            start, end = bounds
+            _validate_int(start, f'split_bounds[{name!r}][0]', minimum=0)
+            _validate_int(end, f'split_bounds[{name!r}][1]', minimum=1)
+            if start != expected_start or start >= end:
+                raise ValueError(
+                    'split_bounds must form contiguous non-empty [start, end) '
+                    f'intervals starting at 0; got {bounds} for {name!r} '
+                    f'(expected start={expected_start})'
+                )
+            _validate_int(eval_start, f'eval_start_times[{name!r}]', minimum=0)
+            if not (start <= eval_start < end):
+                raise ValueError(
+                    f'eval_start_time ({eval_start}) for split {name!r} must lie in '
+                    f'[{start}, {end})'
+                )
+            expected_start = end
+
+        if expected_start != self.num_snapshots:
+            raise ValueError(
+                f'split_bounds must cover [0, num_snapshots) '
+                f'([0, {self.num_snapshots})), got final end={expected_start}'
+            )
+
+    def bounds_for(self, split_name: str) -> Tuple[int, int]:
+        """Return the scheduled half-open `[start, end)` timestamp bounds for a split.
+
+        Args:
+            split_name (str): Split name (e.g., `'train'`, `'val'`, `'test'`, or
+                `'test_inductive'`).
+
+        Returns:
+            Tuple[int, int]: Half-open `[start, end)` timestamp interval.
+
+        Raises:
+            KeyError: If `split_name` is not in `self.split_names`.
+        """
+        for name, bounds in zip(self.split_names, self.split_bounds):
+            if name == split_name:
+                return bounds
+        raise KeyError(
+            f'Unknown split name {split_name!r}; available splits: {self.split_names}'
+        )
+
+    def eval_start_for(self, split_name: str) -> int:
+        """Return the first eligible scoring timestamp for a split.
+
+        Args:
+            split_name (str): Split name (e.g., `'train'`, `'val'`, `'test'`, or
+                `'test_inductive'`).
+
+        Returns:
+            int: First timestamp in the split eligible for evaluation scoring.
+
+        Raises:
+            KeyError: If `split_name` is not in `self.split_names`.
+        """
+        for name, start_time in zip(self.split_names, self.eval_start_times):
+            if name == split_name:
+                return start_time
+        raise KeyError(
+            f'Unknown split name {split_name!r}; available splits: {self.split_names}'
+        )
+
+
+@dataclass
+class TGRABSplit(MultiTemporalSplit):
+    """Canonical temporal split strategy carrying `TGRABMetadata`.
+
+    Subclasses `MultiTemporalSplit` so `DGData.split()` applies the exact
+    chronological T-GRAB split boundaries (raising `EmptyGraphError` with the
+    empty split's name when `drop_empty=False`) while preserving configured
+    `TGRABMetadata` across `DGData.clone()` and downstream helpers.
+
+    Args:
+        split_times (Sequence[int]): Strictly increasing interior split
+            boundaries matching `metadata.split_bounds`.
+        drop_empty (bool, optional): If False (default), raise `EmptyGraphError`
+            when a split interval has zero edges; if True, log a warning and
+            skip empty splits.
+        split_names (Optional[Sequence[str]], optional): Split names matching
+            `metadata.split_names`. Defaults to `metadata.split_names` if None.
+        metadata (TGRABMetadata): Frozen benchmark metadata (keyword-only).
+
+    Raises:
+        TypeError: If `metadata` is not a `TGRABMetadata` instance.
+        ValueError: If `split_times` or `split_names` do not match `metadata`.
+    """
+
+    metadata: TGRABMetadata = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.metadata, TGRABMetadata):
+            raise TypeError(
+                'metadata must be a TGRABMetadata instance, '
+                f'got {type(self.metadata).__name__}'
+            )
+        if self.split_names is None:
+            self.split_names = self.metadata.split_names
+        super().__post_init__()
+
+        expected_split_times = tuple(end for _, end in self.metadata.split_bounds[:-1])
+        if self.split_times != expected_split_times:
+            raise ValueError(
+                f'split_times ({self.split_times}) must match '
+                f'metadata.split_bounds interior boundaries ({expected_split_times})'
+            )
+        if self.split_names != self.metadata.split_names:
+            raise ValueError(
+                f'split_names ({self.split_names}) must match '
+                f'metadata.split_names ({self.metadata.split_names})'
+            )
+
+    @classmethod
+    def from_metadata(
+        cls,
+        metadata: TGRABMetadata,
+        drop_empty: bool = False,
+    ) -> TGRABSplit:
+        """Construct a `TGRABSplit` directly from `TGRABMetadata`.
+
+        Args:
+            metadata (TGRABMetadata): Benchmark metadata defining split bounds
+                and split names.
+            drop_empty (bool, optional): Whether to skip empty splits instead of
+                raising `EmptyGraphError`. Defaults to False.
+
+        Returns:
+            TGRABSplit: Split strategy synchronized with `metadata`.
+
+        Raises:
+            TypeError: If `metadata` is not a `TGRABMetadata` instance.
+        """
+        if not isinstance(metadata, TGRABMetadata):
+            raise TypeError(
+                'metadata must be a TGRABMetadata instance, '
+                f'got {type(metadata).__name__}'
+            )
+        split_times = tuple(end for _, end in metadata.split_bounds[:-1])
+        return cls(
+            split_times=split_times,
+            drop_empty=drop_empty,
+            split_names=metadata.split_names,
+            metadata=metadata,
+        )
+
+
+def get_tgrab_metadata(data: DGData) -> TGRABMetadata:
+    """Extract `TGRABMetadata` from a T-GRAB `DGData` instance.
+
+    Args:
+        data (DGData): Full T-GRAB dataset returned by `DGData.from_tgrab()`,
+            `load_tgrab()`, or one of the `generate_*` functions (or a
+            `DGData.clone()` thereof).
+
+    Returns:
+        TGRABMetadata: Frozen benchmark metadata attached to `data`.
+
+    Raises:
+        TypeError: If `data` is not a `DGData` instance.
+        ValueError: If `data._split_strategy` is not a `TGRABSplit`.
+    """
+    if not isinstance(data, DGData):
+        raise TypeError(f'data must be a DGData instance, got {type(data).__name__}')
+    if not isinstance(data._split_strategy, TGRABSplit):
+        raise ValueError(
+            'DGData does not carry TGRABMetadata (expected _split_strategy to be '
+            f'TGRABSplit, got {type(data._split_strategy).__name__}). '
+            'Call get_tgrab_metadata() on the full DGData returned by '
+            'DGData.from_tgrab() or a T-GRAB generator before splitting.'
+        )
+    return data._split_strategy.metadata
+
+
+def slice_tgrab_splits(
+    data: DGData,
+    device: str | torch.device = 'cpu',
+) -> dict[str, DGraph]:
+    """Create bounded per-split `DGraph` views covering every scheduled snapshot.
+
+    Builds a single `DGraph(data, device=device)` backed by shared storage and
+    returns `full_dg.slice_time(start, end)` for each split in
+    `get_tgrab_metadata(data)`. Unlike `DGData.split()`, these bounded views
+    preserve leading/trailing empty snapshots and completely empty splits when
+    iterated with `DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)`.
+
+    Args:
+        data (DGData): Full T-GRAB `DGData` carrying `TGRABSplit` metadata.
+        device (str | torch.device, optional): Target device for the `DGraph`
+            and returned views. Defaults to `'cpu'`.
+
+    Returns:
+        dict[str, DGraph]: Mapping from each split name in `meta.split_names`
+            to its bounded `DGraph.slice_time(start, end)` view.
+
+    Raises:
+        TypeError: If `data` is not a `DGData` instance.
+        ValueError: If `data` does not carry `TGRABMetadata`.
+
+    Note:
+        The returned bounded `DGraph` views are intended for time-ordered
+        (`batch_unit='s'`) iteration; for event-ordered (`batch_unit='r'`)
+        iteration on non-leading splits, materialize splits via `data.split()`
+        and construct `DGraph(split_data)` instead.
+    """
+    meta = get_tgrab_metadata(data)
+    full_dg = DGraph(data, device=device)
+    return {
+        name: full_dg.slice_time(start, end)
+        for name, (start, end) in zip(meta.split_names, meta.split_bounds)
+    }
 
 
 def _append_snapshot_edges(
@@ -153,11 +497,18 @@ def generate_periodicity_det(
             Defaults to `'s'`.
 
     Returns:
-        DGData: Generated temporal graph dataset with canonical `TemporalSplit`.
+        DGData: Generated temporal graph dataset with canonical `TGRABSplit`
+            carrying `TGRABMetadata`.
 
     Raises:
         ValueError: If any parameter is out of its valid range.
         EmptyGraphError: If all sampled graphs have zero edges.
+
+    Note:
+        TGM's `DGData.num_nodes` returns `max(observed_id) + 1`, which may be
+        less than the configured `num_nodes` when `include_node_features=False`
+        and high-ID nodes are isolated. Use `get_tgrab_metadata(data).num_nodes`
+        (or `TGRABEvaluator.from_metadata`) for exact configured $N$.
     """
     _validate_int(k, 'k', minimum=1)
     _validate_int(n, 'n', minimum=1)
@@ -191,7 +542,18 @@ def generate_periodicity_det(
 
     val_time = num_train_periods * period_len
     test_time = (num_train_periods + num_val_periods) * period_len
-    split_strategy = TemporalSplit(val_time=val_time, test_time=test_time)
+    metadata = TGRABMetadata(
+        task='periodicity',
+        num_nodes=num_nodes,
+        num_snapshots=total_steps,
+        split_names=('train', 'val', 'test'),
+        split_bounds=((0, val_time), (val_time, test_time), (test_time, total_steps)),
+        eval_start_times=(0, val_time, test_time),
+        undirected=undirected,
+        lag=None,
+        period_repeat=n,
+    )
+    split_strategy = TGRABSplit.from_metadata(metadata)
 
     return _build_tgrab_dg_data(
         edge_index_chunks=edge_index_chunks,
@@ -244,11 +606,18 @@ def generate_periodicity_sto(
             Defaults to `'s'`.
 
     Returns:
-        DGData: Generated temporal graph dataset with canonical `TemporalSplit`.
+        DGData: Generated temporal graph dataset with canonical `TGRABSplit`
+            carrying `TGRABMetadata`.
 
     Raises:
         ValueError: If any parameter is out of its valid range.
         EmptyGraphError: If all sampled graphs have zero edges.
+
+    Note:
+        TGM's `DGData.num_nodes` returns `max(observed_id) + 1`, which may be
+        less than the configured `num_nodes` when `include_node_features=False`
+        and high-ID nodes are isolated. Use `get_tgrab_metadata(data).num_nodes`
+        (or `TGRABEvaluator.from_metadata`) for exact configured $N$.
     """
     _validate_int(k, 'k', minimum=1)
     _validate_int(n, 'n', minimum=1)
@@ -299,7 +668,18 @@ def generate_periodicity_sto(
 
     val_time = num_train_periods * period_len
     test_time = (num_train_periods + num_val_periods) * period_len
-    split_strategy = TemporalSplit(val_time=val_time, test_time=test_time)
+    metadata = TGRABMetadata(
+        task='periodicity',
+        num_nodes=num_nodes,
+        num_snapshots=total_steps,
+        split_names=('train', 'val', 'test'),
+        split_bounds=((0, val_time), (val_time, test_time), (test_time, total_steps)),
+        eval_start_times=(0, val_time, test_time),
+        undirected=undirected,
+        lag=None,
+        period_repeat=n,
+    )
+    split_strategy = TGRABSplit.from_metadata(metadata)
 
     return _build_tgrab_dg_data(
         edge_index_chunks=edge_index_chunks,
@@ -335,7 +715,7 @@ def generate_cause_effect(
 
     When `test_inductive_ratio > 0`, base nodes are partitioned into disjoint
     transductive and inductive pools, an additional chronological inductive test split is
-    appended via `MultiTemporalSplit`, and the causal active-node buffer is reset at the
+    appended via `TGRABSplit`, and the causal active-node buffer is reset at the
     inductive boundary so transductive nodes never leak into inductive effect edges.
 
     Args:
@@ -362,12 +742,30 @@ def generate_cause_effect(
             Defaults to `'s'`.
 
     Returns:
-        DGData: Generated dataset with `TemporalSplit` (3-way) or `MultiTemporalSplit`
-            (4-way when `test_inductive_ratio > 0`).
+        DGData: Generated dataset with canonical `TGRABSplit` carrying
+            `TGRABMetadata` (3-way or 4-way when `test_inductive_ratio > 0`).
 
     Raises:
         ValueError: If any parameter or split configuration is invalid.
         EmptyGraphError: If the generated graph has zero edges.
+
+    Note:
+        - **Paper-text vs. upstream defaults**: Default arguments match the
+          T-GRAB paper text (`p=0.01`, 80/10/10 transductive split). To match
+          the upstream T-GRAB scripts / HuggingFace release, pass `p=0.002`,
+          `test_inductive_ratio=0.1`, `test_inductive_node_ratio=0.1`, and
+          `p_inductive=0.02` (70/10/10/10 split).
+        - **Snapshot-aligned evaluation & warm-up**: Sparse regimes can produce
+          leading/trailing empty snapshots (or an entirely empty split when
+          `p_inductive=0.0`). Use `slice_tgrab_splits(data)` with
+          `DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)`
+          and score snapshots with `t >= meta.eval_start_for(split_name)`, where
+          `train` starts at `lag` and `test_inductive` starts at the scheduled
+          `test_inductive_start + lag` (never the first observed inductive edge).
+        - **Configured node count**: Use `get_tgrab_metadata(data).num_nodes`
+          rather than `data.num_nodes` (`max(observed_id) + 1`) when
+          `include_node_features=False` or when sparse splits leave high-ID
+          nodes unobserved.
     """
     _validate_int(lag, 'lag', minimum=1)
     _validate_int(num_nodes, 'num_nodes', minimum=3)
@@ -493,13 +891,45 @@ def generate_cause_effect(
 
         _append_snapshot_edges(u, v, t, undirected, edge_index_chunks, edge_time_chunks)
 
-    split_strategy: SplitStrategy
     if has_inductive:
-        split_strategy = MultiTemporalSplit(
-            (val_start, test_start, test_inductive_start)
+        metadata = TGRABMetadata(
+            task='cause_effect',
+            num_nodes=num_nodes,
+            num_snapshots=total_steps,
+            split_names=('train', 'val', 'test', 'test_inductive'),
+            split_bounds=(
+                (0, val_start),
+                (val_start, test_start),
+                (test_start, test_inductive_start),
+                (test_inductive_start, total_steps),
+            ),
+            eval_start_times=(
+                lag,
+                val_start,
+                test_start,
+                test_inductive_start + lag,
+            ),
+            undirected=undirected,
+            lag=lag,
+            period_repeat=None,
         )
     else:
-        split_strategy = TemporalSplit(val_time=val_start, test_time=test_start)
+        metadata = TGRABMetadata(
+            task='cause_effect',
+            num_nodes=num_nodes,
+            num_snapshots=total_steps,
+            split_names=('train', 'val', 'test'),
+            split_bounds=(
+                (0, val_start),
+                (val_start, test_start),
+                (test_start, total_steps),
+            ),
+            eval_start_times=(lag, val_start, test_start),
+            undirected=undirected,
+            lag=lag,
+            period_repeat=None,
+        )
+    split_strategy = TGRABSplit.from_metadata(metadata)
 
     return _build_tgrab_dg_data(
         edge_index_chunks=edge_index_chunks,
@@ -552,10 +982,21 @@ def generate_long_range(
             Defaults to `'s'`.
 
     Returns:
-        DGData: Generated dataset with canonical `TemporalSplit`.
+        DGData: Generated dataset with canonical `TGRABSplit` carrying
+            `TGRABMetadata`.
 
     Raises:
         ValueError: If any parameter or split configuration is invalid.
+
+    Note:
+        - **Paper-text vs. upstream defaults**: Default `num_nodes=102` follows
+          the T-GRAB paper text (100 intermediate nodes plus target node `0` and
+          source node `1`). To match the upstream T-GRAB scripts / HuggingFace
+          release, pass `num_nodes=100` (98 intermediate nodes).
+        - **Snapshot-aligned evaluation & configured $N$**: Use
+          `get_tgrab_metadata(data)` for configured `num_nodes` (rather than
+          `data.num_nodes`) and `eval_start_for('train') == lag`, and
+          `slice_tgrab_splits(data)` for bounded per-split `DGraph` views.
     """
     _validate_int(lag, 'lag', minimum=1)
     _validate_int(distance, 'distance', minimum=1)
@@ -625,9 +1066,24 @@ def generate_long_range(
 
         _append_snapshot_edges(u, v, t, undirected, edge_index_chunks, edge_time_chunks)
 
-    split_strategy = TemporalSplit(
-        val_time=train_steps, test_time=train_steps + val_steps
+    val_start = train_steps
+    test_start = train_steps + val_steps
+    metadata = TGRABMetadata(
+        task='long_range',
+        num_nodes=num_nodes,
+        num_snapshots=total_steps,
+        split_names=('train', 'val', 'test'),
+        split_bounds=(
+            (0, val_start),
+            (val_start, test_start),
+            (test_start, total_steps),
+        ),
+        eval_start_times=(lag, val_start, test_start),
+        undirected=undirected,
+        lag=lag,
+        period_repeat=None,
     )
+    split_strategy = TGRABSplit.from_metadata(metadata)
     return _build_tgrab_dg_data(
         edge_index_chunks=edge_index_chunks,
         edge_time_chunks=edge_time_chunks,
@@ -884,6 +1340,15 @@ class TGRABEvaluator:
 
     Raises:
         ValueError: If `task`, `num_nodes`, `threshold`, or `period_repeat` is invalid.
+
+    Note:
+        Prefer `TGRABEvaluator.from_metadata(get_tgrab_metadata(data))` over
+        passing `data.num_nodes`, since TGM's `DGData.num_nodes` reflects
+        `max(observed_id) + 1` rather than the configured node count $N$. Pair
+        this evaluator with `slice_tgrab_splits(data)`,
+        `DGDataLoader(split_dg, batch_size=1, batch_unit='s', on_empty=None)`,
+        and `meta.eval_start_for(split_name)` to maintain exact snapshot
+        alignment across sparse and inductive warm-up windows.
     """
 
     def __init__(
@@ -909,6 +1374,43 @@ class TGRABEvaluator:
         self._recalls: list[float] = []
         self._accuracies: list[float] = []
         self._change_point_f1s: list[float] = []
+
+    @classmethod
+    def from_metadata(
+        cls,
+        metadata: TGRABMetadata,
+        threshold: float = 0.5,
+    ) -> TGRABEvaluator:
+        """Construct a `TGRABEvaluator` from a dataset's `TGRABMetadata`.
+
+        Auto-configures `task`, exact configured `num_nodes`, `undirected`, and
+        `period_repeat` from `metadata`.
+
+        Args:
+            metadata (TGRABMetadata): Metadata returned by
+                `get_tgrab_metadata(data)`.
+            threshold (float, optional): Probability threshold in $[0, 1]$.
+                Defaults to 0.5.
+
+        Returns:
+            TGRABEvaluator: Configured evaluator ready for snapshot scoring.
+
+        Raises:
+            TypeError: If `metadata` is not a `TGRABMetadata` instance.
+            ValueError: If `threshold` is outside $[0, 1]$.
+        """
+        if not isinstance(metadata, TGRABMetadata):
+            raise TypeError(
+                'metadata must be a TGRABMetadata instance, '
+                f'got {type(metadata).__name__}'
+            )
+        return cls(
+            task=metadata.task,
+            num_nodes=metadata.num_nodes,
+            threshold=threshold,
+            period_repeat=metadata.period_repeat,
+            undirected=metadata.undirected,
+        )
 
     def eval_pairs(
         self, device: torch.device | str | None = None

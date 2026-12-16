@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Sequence, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
 from torch import Tensor
 
+from tgm.exceptions import EmptyGraphError
 from tgm.util.logging import _get_logger, pretty_number_format
 
 logger = _get_logger(__name__)
@@ -189,10 +190,22 @@ class MultiTemporalSplit(SplitStrategy):
     Args:
         split_times (Sequence[int]): Non-empty, strictly increasing sequence of
             non-negative timestamp boundaries separating consecutive splits.
+        drop_empty (bool, optional): Behavior when a split interval contains zero
+            edges. If False (default), raises `EmptyGraphError` naming the empty
+            split and its `[start, end)` time range. If True, logs a warning and
+            omits the empty split from the returned tuple.
+        split_names (Optional[Sequence[str]], optional): Optional human-readable
+            names for each of the `len(split_times) + 1` splits. When provided,
+            validated to have length `len(split_times) + 1` and stored as a tuple.
 
     Raises:
+        TypeError: If `split_times` contains non-integers, `drop_empty` is not a
+            `bool`, or `split_names` is not a sequence of strings.
         ValueError: If `split_times` is empty, contains negative timestamps, or
-            is not strictly increasing.
+            is not strictly increasing, or if `split_names` has wrong length or
+            empty names.
+        EmptyGraphError: During `apply()` if any split interval has zero edges
+            and `drop_empty=False`.
 
     Note:
         This strategy assigns edges and nodes to `len(split_times) + 1`
@@ -200,9 +213,16 @@ class MultiTemporalSplit(SplitStrategy):
         - Split 0: `(-inf, split_times[0])`
         - Split i: `[split_times[i - 1], split_times[i])`
         - Last split: `[split_times[-1], inf)`
+
+        Because `DGData` cannot represent edge-less graphs, empty intervals raise
+        `EmptyGraphError` by default rather than silently shifting split tuple
+        positions. To preserve empty intervals or leading/trailing empty
+        snapshots, use bounded `DGraph.slice_time(start, end)` views instead.
     """
 
     split_times: Sequence[int]
+    drop_empty: bool = False
+    split_names: Optional[Sequence[str]] = None
 
     def __post_init__(self) -> None:
         raw_times = tuple(self.split_times)
@@ -222,6 +242,29 @@ class MultiTemporalSplit(SplitStrategy):
             raise ValueError(
                 f'split_times must be strictly increasing, got {self.split_times}'
             )
+        if not isinstance(self.drop_empty, bool):
+            raise TypeError(
+                f'drop_empty must be a bool, got {type(self.drop_empty).__name__}'
+            )
+        if self.split_names is not None:
+            if isinstance(self.split_names, (str, bytes)):
+                raise TypeError(
+                    'split_names must be a sequence of strings, not a single str or bytes'
+                )
+            raw_names = tuple(self.split_names)
+            expected_num_splits = len(self.split_times) + 1
+            if len(raw_names) != expected_num_splits:
+                raise ValueError(
+                    f'split_names must have length {expected_num_splits} '
+                    f'(len(split_times) + 1), got {len(raw_names)}'
+                )
+            if any(not isinstance(name, str) for name in raw_names):
+                raise TypeError(f'split_names must contain strings, got {raw_names}')
+            if any(not name for name in raw_names):
+                raise ValueError(
+                    f'split_names must contain non-empty strings, got {raw_names}'
+                )
+            self.split_names = raw_names
 
     def apply(self, data: 'DGData') -> Tuple['DGData', ...]:  # type: ignore
         edge_times = data.time[data.edge_mask]
@@ -232,7 +275,7 @@ class MultiTemporalSplit(SplitStrategy):
         if data.node_y_nids is not None:
             node_y_times = data.time[data.node_y_mask]
 
-        boundaries: Tuple[float, ...] = (
+        boundaries: Tuple[int | float, ...] = (
             -float('inf'),
             *self.split_times,
             float('inf'),
@@ -240,11 +283,23 @@ class MultiTemporalSplit(SplitStrategy):
 
         splits = []
         for idx, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+            split_label = (
+                f'{idx} ({self.split_names[idx]!r})'
+                if self.split_names is not None
+                else str(idx)
+            )
             edge_mask = (edge_times >= start) & (edge_times < end)
             if not edge_mask.any():
+                if not self.drop_empty:
+                    raise EmptyGraphError(
+                        f'No edges found in split {split_label} time range '
+                        f'[{start}, {end}). Pass drop_empty=True to skip empty '
+                        'splits, or use bounded DGraph.slice_time(start, end) '
+                        'views to preserve empty temporal intervals.'
+                    )
                 logger.warning(
-                    'No edges found in split %d time range [%s, %s)',
-                    idx,
+                    'No edges found in split %s time range [%s, %s)',
+                    split_label,
                     pretty_number_format(start),
                     pretty_number_format(end),
                 )
@@ -261,8 +316,8 @@ class MultiTemporalSplit(SplitStrategy):
             split_data = self._masked_copy(data, edge_mask, node_x_mask, node_y_mask)
             splits.append(split_data)
             logger.info(
-                'Split %d time range: [%s, %s), %s edge events, %s node events, %s node labels',
-                idx,
+                'Split %s time range: [%s, %s), %s edge events, %s node events, %s node labels',
+                split_label,
                 pretty_number_format(start),
                 pretty_number_format(end),
                 pretty_number_format(split_data.edge_index.size(0)),

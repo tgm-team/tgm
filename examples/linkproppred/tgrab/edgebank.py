@@ -1,12 +1,44 @@
+"""EdgeBank baseline example on the T-GRAB synthetic benchmark.
+
+Protocol notes:
+    - **Online memory updates**: Follows the general online predict-then-update
+      protocol of T-GRAB Paper §2, updating EdgeBank memory with observed edges
+      after scoring each snapshot throughout validation, test, and inductive
+      test splits (including during warm-up snapshots). This differs from the
+      upstream ``T-GRAB/train/CTDG/link_pred/edgebank.py`` script, which kept
+      EdgeBank memory frozen after training.
+    - **Snapshot alignment & warm-up gating**: Uses ``slice_tgrab_splits()``
+      bounded ``DGraph.slice_time(start, end)`` views with
+      ``DGDataLoader(..., batch_size=1, batch_unit='s', on_empty=None)`` so
+      every scheduled snapshot—including leading/trailing empty snapshots—is
+      iterated in exact chronological order. Warm-up snapshots before
+      ``metadata.eval_start_for(split_name)`` (e.g. the first ``lag`` snapshots
+      of ``test_inductive``) still update EdgeBank memory without being scored.
+    - **Empty-snapshot scoring**: Eligible empty snapshots (at or after
+      ``eval_start_time``) are scored with ``zero_division=0.0``, matching
+      upstream DTDG and EdgeBank evaluation. Note that the upstream CTDG neural
+      ``MemoryNodeTrainer`` additionally skips snapshots where memory node ``0``
+      has no active edges.
+    - **Default vs. inductive hyperparameters**: Without ``--inductive``,
+      ``DGData.from_tgrab()`` uses the paper-text defaults (e.g. Cause-and-Effect
+      ``p=0.01`` with an 80/10/10 transductive split). Passing ``--inductive``
+      enables the Table 4 / upstream-script / HuggingFace release Cause-and-Effect
+      4-way inductive parameters (``p=0.002``, 70/10/10/10 split,
+      ``test_inductive_node_ratio=0.1``, ``p_inductive=0.02``).
+"""
+
 import argparse
-import re
 from typing import Dict, Optional
 
 from tqdm import tqdm
 
-from tgm import DGraph
 from tgm.data import DGData, DGDataLoader
-from tgm.data.tgrab import TGRABEvaluator, build_tgrab_targets
+from tgm.data.tgrab import (
+    TGRABEvaluator,
+    build_tgrab_targets,
+    get_tgrab_metadata,
+    slice_tgrab_splits,
+)
 from tgm.nn import EdgeBankPredictor
 from tgm.util.logging import enable_logging, log_latency, log_metric
 from tgm.util.seed import seed_everything
@@ -40,18 +72,14 @@ parser.add_argument(
 parser.add_argument(
     '--inductive',
     action='store_true',
-    help='Enable Table 4 inductive 4-way split (for tgrab-cause-effect datasets)',
+    help=(
+        'Enable Table 4 / upstream-release 4-way inductive Cause-and-Effect '
+        'parameters (p=0.002, 70/10/10/10 split, p_inductive=0.02)'
+    ),
 )
 parser.add_argument(
     '--log-file-path', type=str, default=None, help='Optional path to write logs'
 )
-
-
-def _infer_period_repeat(dataset_name: str) -> Optional[int]:
-    if not dataset_name.startswith('tgrab-periodicity'):
-        return None
-    match = re.search(r'-n(\d+)', dataset_name)
-    return int(match.group(1)) if match is not None else 1
 
 
 @log_latency
@@ -60,17 +88,33 @@ def eval_split(
     model: EdgeBankPredictor,
     evaluator: TGRABEvaluator,
     num_nodes: int,
+    eval_start_time: Optional[int] = None,
 ) -> Dict[str, float]:
+    """Evaluate EdgeBank online over every scheduled snapshot in a split.
+
+    Iterates every snapshot in ``[start_time, end_time + 1)``. Snapshots before
+    ``eval_start_time`` act as pure warm-up: prediction and metric scoring are
+    skipped, while non-empty batches still update EdgeBank memory online.
+    Eligible empty snapshots at or after ``eval_start_time`` are kept and
+    scored with ``zero_division=0.0`` (matching upstream DTDG and EdgeBank).
+    """
     evaluator.reset()
     eval_src, eval_dst = evaluator.eval_pairs()
     start_time = loader.dgraph.start_time
+    assert start_time is not None, 'Bounded T-GRAB split view must define start_time'
 
     for timestamp, batch in enumerate(tqdm(loader), start=start_time):
-        y_pred = model(eval_src, eval_dst)
-        y_true = build_tgrab_targets(
-            eval_src, eval_dst, batch.edge_src, batch.edge_dst, num_nodes
-        )
-        evaluator.update(y_pred, y_true, timestamp=timestamp)
+        # Predict and score only after split warm-up; EdgeBankPredictor.__call__
+        # is stateless so skipping prediction during warm-up is exact.
+        if eval_start_time is None or timestamp >= eval_start_time:
+            y_pred = model(eval_src, eval_dst)
+            y_true = build_tgrab_targets(
+                eval_src, eval_dst, batch.edge_src, batch.edge_dst, num_nodes
+            )
+            evaluator.update(y_pred, y_true, timestamp=timestamp)
+
+        # Online memory update (Paper §2): always ingest observed edges,
+        # including throughout warm-up snapshots before eval_start_time.
         if batch.edge_src.numel() > 0:
             model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
 
@@ -82,6 +126,9 @@ def main() -> None:
     enable_logging(log_file_path=args.log_file_path)
     seed_everything(args.seed)
 
+    # Without --inductive, Cause-and-Effect defaults follow the paper text
+    # (p=0.01, 80/10/10). --inductive switches to the upstream script /
+    # HuggingFace release parameters (p=0.002, 70/10/10/10, 90+10 base nodes).
     tgrab_kwargs = {'seed': args.seed}
     if args.inductive:
         tgrab_kwargs.update(
@@ -94,19 +141,16 @@ def main() -> None:
         )
 
     full_data = DGData.from_tgrab(args.dataset, **tgrab_kwargs)
-    num_nodes = (
-        int(full_data.static_node_x.shape[0])
-        if full_data.static_node_x is not None
-        else full_data.num_nodes
-    )
+    metadata = get_tgrab_metadata(full_data)
+    num_nodes = metadata.num_nodes
 
-    splits = full_data.split()
-    train_data, val_data, test_data = splits[0], splits[1], splits[2]
-    test_ind_data = splits[3] if len(splits) > 3 else None
-
-    train_dg = DGraph(train_data)
-    val_dg = DGraph(val_data)
-    test_dg = DGraph(test_data)
+    # Bounded DGraph.slice_time(start, end) views preserve every scheduled
+    # snapshot, including leading/trailing empty snapshots in sparse splits.
+    splits = slice_tgrab_splits(full_data)
+    train_dg = splits['train']
+    val_dg = splits['val']
+    test_dg = splits['test']
+    test_ind_dg = splits.get('test_inductive')
 
     # DTDG snapshot iteration: 1 snapshot per batch, preserving empty snapshots
     val_loader = DGDataLoader(val_dg, batch_size=1, batch_unit='s', on_empty=None)
@@ -123,29 +167,41 @@ def main() -> None:
         pos_prob=args.pos_prob,
     )
 
-    evaluator = TGRABEvaluator(
-        task=args.dataset,
-        num_nodes=num_nodes,
-        threshold=args.threshold,
-        period_repeat=_infer_period_repeat(args.dataset),
-    )
+    evaluator = TGRABEvaluator.from_metadata(metadata, threshold=args.threshold)
 
-    val_metrics = eval_split(val_loader, model, evaluator, num_nodes)
+    val_metrics = eval_split(
+        val_loader,
+        model,
+        evaluator,
+        num_nodes,
+        eval_start_time=metadata.eval_start_for('val'),
+    )
     log_metric('Validation F1', val_metrics['f1'])
     if 'change_point_f1' in val_metrics:
         log_metric('Validation Change-Point F1', val_metrics['change_point_f1'])
 
-    test_metrics = eval_split(test_loader, model, evaluator, num_nodes)
+    test_metrics = eval_split(
+        test_loader,
+        model,
+        evaluator,
+        num_nodes,
+        eval_start_time=metadata.eval_start_for('test'),
+    )
     log_metric('Test F1', test_metrics['f1'])
     if 'change_point_f1' in test_metrics:
         log_metric('Test Change-Point F1', test_metrics['change_point_f1'])
 
-    if test_ind_data is not None:
-        test_ind_dg = DGraph(test_ind_data)
+    if test_ind_dg is not None:
         test_ind_loader = DGDataLoader(
             test_ind_dg, batch_size=1, batch_unit='s', on_empty=None
         )
-        ind_metrics = eval_split(test_ind_loader, model, evaluator, num_nodes)
+        ind_metrics = eval_split(
+            test_ind_loader,
+            model,
+            evaluator,
+            num_nodes,
+            eval_start_time=metadata.eval_start_for('test_inductive'),
+        )
         log_metric('Inductive Test F1', ind_metrics['f1'])
 
 

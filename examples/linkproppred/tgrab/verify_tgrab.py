@@ -10,9 +10,16 @@ Verifies:
 3. Mathematical invariants (exact periodicity repetition, SBM intra/inter
    density separation, lag-l causal identity, zero inductive leakage, exact
    P vertex-disjoint length-d paths, t=0 permutation, zero fake self-loops).
-4. End-to-end TGM integration (`DGData.from_tgrab` -> `split()` -> `DGraph` ->
-   `DGDataLoader` in both DTDG `'s'` and CTDG `'r'` modes -> `TGRABEvaluator`)
-   with zero `UserWarning`s and exact oracle F1 == 1.0.
+4. End-to-end TGM integration (`DGData.from_tgrab` -> `get_tgrab_metadata` ->
+   `slice_tgrab_splits` -> `DGDataLoader` in DTDG `'s'` and CTDG `'r'` modes ->
+   `TGRABEvaluator.from_metadata`) with zero `UserWarning`s, exact scheduled
+   snapshot counts, and exact oracle F1 == 1.0.
+5. Scheduled time bounds & empty-split identity (`EmptyGraphError` on
+   `data.split()`, exact 400/400 bounded snapshots via `slice_tgrab_splits`).
+6. Inductive warm-up exclusion & independent pure-Python-set online EdgeBank
+   reference verification on `tgrab-cause-effect-l256` (169 eligible snapshots).
+7. Configured `num_nodes` preservation via `TGRABMetadata` when
+   `include_node_features=False` and high-ID nodes are isolated.
 """
 
 from __future__ import annotations
@@ -27,7 +34,7 @@ import numpy as np
 import torch
 
 from tgm import DGraph
-from tgm.data import DGData, DGDataLoader, MultiTemporalSplit, TemporalSplit
+from tgm.data import DGData, DGDataLoader, TGRABSplit
 from tgm.data.tgrab import (
     TGRABEvaluator,
     build_tgrab_targets,
@@ -35,7 +42,11 @@ from tgm.data.tgrab import (
     generate_long_range,
     generate_periodicity_det,
     generate_periodicity_sto,
+    get_tgrab_metadata,
+    slice_tgrab_splits,
 )
+from tgm.exceptions import EmptyGraphError
+from tgm.nn import EdgeBankPredictor
 
 # Exact Table 5 directed (undirected=True) edge counts for LR_3(l, d), T = 4000 + l.
 PAPER_TABLE_5_EDGES: Dict[Tuple[int, int], int] = {
@@ -63,9 +74,7 @@ PAPER_TABLE_5_EDGES: Dict[Tuple[int, int], int] = {
 
 
 def _num_nodes(data: DGData) -> int:
-    if data.static_node_x is not None:
-        return int(data.static_node_x.shape[0])
-    return data.num_nodes
+    return get_tgrab_metadata(data).num_nodes
 
 
 def _snapshot_edge_sets(data: DGData) -> Dict[int, Set[Tuple[int, int]]]:
@@ -105,13 +114,24 @@ def verify_table5_long_range() -> str:
         assert int(edge_times.min()) == 0
         assert int(edge_times.max()) == expected_t - 1
 
-        # Verify 80/10/10 split strategy boundaries
-        assert isinstance(data._split_strategy, TemporalSplit)
+        # Verify 80/10/10 split strategy boundaries and metadata
+        assert isinstance(data._split_strategy, TGRABSplit)
+        meta = get_tgrab_metadata(data)
         val_steps = int(0.1 * expected_t)
         test_steps = int(0.1 * expected_t)
         train_steps = expected_t - val_steps - test_steps
-        assert data._split_strategy.val_time == train_steps
-        assert data._split_strategy.test_time == train_steps + val_steps
+        assert meta.num_snapshots == expected_t
+        assert meta.split_names == ('train', 'val', 'test')
+        assert meta.split_bounds == (
+            (0, train_steps),
+            (train_steps, train_steps + val_steps),
+            (train_steps + val_steps, expected_t),
+        )
+        assert meta.eval_start_times == (lag, train_steps, train_steps + val_steps)
+        assert data._split_strategy.split_times == (
+            train_steps,
+            train_steps + val_steps,
+        )
 
     return f'All {len(PAPER_TABLE_5_EDGES)}/20 Table 5 (l, d) configs exact match'
 
@@ -131,9 +151,16 @@ def verify_table3_and_app_e2_periodicity() -> str:
         assert num_edges % (96 * n) == 0, (
             f'{name}: {num_edges} not divisible by {96 * n}'
         )
-        assert isinstance(data._split_strategy, TemporalSplit)
-        assert data._split_strategy.val_time == 40 * k * n
-        assert data._split_strategy.test_time == 44 * k * n
+        assert isinstance(data._split_strategy, TGRABSplit)
+        meta = get_tgrab_metadata(data)
+        assert meta.period_repeat == n
+        assert meta.split_bounds == (
+            (0, 40 * k * n),
+            (40 * k * n, 44 * k * n),
+            (44 * k * n, expected_t),
+        )
+        assert meta.eval_start_times == (0, 40 * k * n, 44 * k * n)
+        assert data._split_strategy.split_times == (40 * k * n, 44 * k * n)
 
         expected_mean = 4752.0 * k * n
         expected_sd = 672.0 * n * math.sqrt(k)
@@ -161,9 +188,16 @@ def verify_table3_and_app_e2_periodicity() -> str:
         expected_t = 48 * k * n
         num_edges = int(data.edge_index.shape[0])
         assert _num_nodes(data) == 100
-        assert isinstance(data._split_strategy, TemporalSplit)
-        assert data._split_strategy.val_time == 40 * k * n
-        assert data._split_strategy.test_time == 44 * k * n
+        assert isinstance(data._split_strategy, TGRABSplit)
+        meta = get_tgrab_metadata(data)
+        assert meta.period_repeat == n
+        assert meta.split_bounds == (
+            (0, 40 * k * n),
+            (40 * k * n, 44 * k * n),
+            (44 * k * n, expected_t),
+        )
+        assert meta.eval_start_times == (0, 40 * k * n, 44 * k * n)
+        assert data._split_strategy.split_times == (40 * k * n, 44 * k * n)
 
         expected_mean = mean_per_step * expected_t
         expected_sd = sd_coeff * math.sqrt(expected_t)
@@ -185,7 +219,10 @@ def verify_table4_cause_effect() -> str:
         expected_t = 4000 + lag
         num_edges = int(data.edge_index.shape[0])
         assert _num_nodes(data) == 101
-        assert isinstance(data._split_strategy, TemporalSplit)
+        assert isinstance(data._split_strategy, TGRABSplit)
+        meta = get_tgrab_metadata(data)
+        assert meta.num_snapshots == expected_t
+        assert meta.split_names == ('train', 'val', 'test')
         train_d, val_d, test_d = data.split()
         assert len((train_d, val_d, test_d)) == 3
         expected_mean = 900_242 + 99 * lag
@@ -209,7 +246,10 @@ def verify_table4_cause_effect() -> str:
         expected_t = 4000 + lag
         num_edges = int(data.edge_index.shape[0])
         assert _num_nodes(data) == 101
-        assert isinstance(data._split_strategy, MultiTemporalSplit)
+        assert isinstance(data._split_strategy, TGRABSplit)
+        meta = get_tgrab_metadata(data)
+        assert meta.num_snapshots == expected_t
+        assert meta.split_names == ('train', 'val', 'test', 'test_inductive')
         splits = data.split()
         assert len(splits) == 4, f'Expected 4 splits, got {len(splits)}'
 
@@ -346,8 +386,8 @@ def verify_cause_effect_invariants() -> str:
         seed=23,
     )
     _assert_no_self_loops(ce_ind, 'cause-effect inductive')
-    assert isinstance(ce_ind._split_strategy, MultiTemporalSplit)
-    ind_start = ce_ind._split_strategy.split_times[2]
+    assert isinstance(ce_ind._split_strategy, TGRABSplit)
+    ind_start = get_tgrab_metadata(ce_ind).bounds_for('test_inductive')[0]
     ind_snaps = _snapshot_edge_sets(ce_ind)
     trans_pool = set(range(1, 91))
     ind_pool = set(range(91, 101))
@@ -462,7 +502,7 @@ def verify_long_range_invariants() -> str:
 
 
 def verify_tgm_e2e_and_oracle() -> str:
-    """Verify DGData -> split -> DGraph -> DGDataLoader ('s' & 'r') -> TGRABEvaluator."""
+    """Verify DGData -> metadata -> slice_tgrab_splits -> loaders -> TGRABEvaluator."""
     cases = [
         ('tgrab-periodicity-det-k2-n2', {'seed': 0}, 2),
         ('tgrab-periodicity-sto-k2-n1-p0.9', {'seed': 0}, 1),
@@ -487,36 +527,56 @@ def verify_tgm_e2e_and_oracle() -> str:
             and full_data.static_node_x.dtype == torch.float32
         )
 
-        num_nodes = _num_nodes(full_data)
-        _, _, test_data = full_data.split()
-        test_dg = DGraph(test_data)
+        meta = get_tgrab_metadata(full_data)
+        assert meta.period_repeat == period_repeat
+        num_nodes = meta.num_nodes
+        splits = slice_tgrab_splits(full_data)
+        test_dg = splits['test']
+        test_start, test_end = meta.bounds_for('test')
+        expected_snapshots = test_end - test_start
+        assert test_dg.start_time == test_start
+        assert test_dg.end_time == test_end - 1
 
-        # 1) CTDG event-based loader ('r')
-        ctdg_loader = DGDataLoader(test_dg, batch_size=200, batch_unit='r')
+        # 1) CTDG event-based loader ('r') on materialized DGData split
+        _, _, test_data = full_data.split()
+        test_ctdg = DGraph(test_data)
+        ctdg_loader = DGDataLoader(test_ctdg, batch_size=200, batch_unit='r')
         ctdg_edges = sum(int(batch.edge_src.numel()) for batch in ctdg_loader)
-        assert ctdg_edges == test_dg.num_edge_events, (
+        assert ctdg_edges == test_ctdg.num_edge_events == test_dg.num_edge_events, (
             f'{name}: CTDG loader edge count mismatch'
         )
 
         # 2) DTDG snapshot-based loader ('s', on_empty=None) + Oracle & Zero evaluators
         dtdg_loader = DGDataLoader(test_dg, batch_size=1, batch_unit='s', on_empty=None)
-        oracle_eval = TGRABEvaluator(
-            task=name, num_nodes=num_nodes, period_repeat=period_repeat
-        )
-        zero_eval = TGRABEvaluator(
-            task=name, num_nodes=num_nodes, period_repeat=period_repeat
-        )
+        oracle_eval = TGRABEvaluator.from_metadata(meta)
+        zero_eval = TGRABEvaluator.from_metadata(meta)
         eval_src, eval_dst = oracle_eval.eval_pairs()
+        eval_start = meta.eval_start_for('test')
 
         dtdg_edges = 0
-        for timestamp, batch in enumerate(dtdg_loader, start=test_dg.start_time):
+        snapshot_count = 0
+        scored_count = 0
+        for timestamp, batch in enumerate(dtdg_loader, start=test_start):
+            snapshot_count += 1
+            if batch.edge_src.numel() > 0:
+                assert bool((batch.edge_time == timestamp).all()), (
+                    f'{name}: batch edge_time mismatch at t={timestamp}'
+                )
             dtdg_edges += int(batch.edge_src.numel())
-            y_true = build_tgrab_targets(
-                eval_src, eval_dst, batch.edge_src, batch.edge_dst, num_nodes
-            )
-            oracle_eval.update(y_true, y_true, timestamp=timestamp)
-            zero_eval.update(torch.zeros_like(y_true), y_true, timestamp=timestamp)
+            if timestamp >= eval_start:
+                y_true = build_tgrab_targets(
+                    eval_src, eval_dst, batch.edge_src, batch.edge_dst, num_nodes
+                )
+                oracle_eval.update(y_true, y_true, timestamp=timestamp)
+                zero_eval.update(torch.zeros_like(y_true), y_true, timestamp=timestamp)
+                scored_count += 1
 
+        assert snapshot_count == expected_snapshots, (
+            f'{name}: expected {expected_snapshots} snapshots, got {snapshot_count}'
+        )
+        assert scored_count == test_end - eval_start, (
+            f'{name}: expected {test_end - eval_start} scored snapshots, got {scored_count}'
+        )
         assert dtdg_edges == test_dg.num_edge_events, (
             f'{name}: DTDG loader edge count mismatch'
         )
@@ -535,7 +595,171 @@ def verify_tgm_e2e_and_oracle() -> str:
                 f'{name}: oracle change_point_f1={oracle_metrics.get("change_point_f1")}'
             )
 
-    return '4 families: 0 warnings, DTDG+CTDG exact edges, oracle F1=1.0 & CP-F1=1.0'
+    return '4 families: 0 warnings, exact scheduled snapshots & edges, oracle F1=1.0'
+
+
+def verify_scheduled_bounds_and_empty_split() -> str:
+    """Verify exact scheduled snapshot bounds and empty-split identity."""
+    ind_kwargs = {
+        'p': 0.002,
+        'test_inductive_ratio': 0.1,
+        'test_inductive_node_ratio': 0.1,
+        'p_inductive': 0.02,
+        'seed': 0,
+    }
+    data = DGData.from_tgrab('tgrab-cause-effect-l1', **ind_kwargs)
+    meta = get_tgrab_metadata(data)
+    assert meta.bounds_for('test_inductive') == (3601, 4001)
+    assert meta.eval_start_for('test_inductive') == 3602
+
+    ind_dg = slice_tgrab_splits(data)['test_inductive']
+    assert ind_dg.start_time == 3601 and ind_dg.end_time == 4000
+    ind_loader = DGDataLoader(ind_dg, batch_size=1, batch_unit='s', on_empty=None)
+    seen_ts: List[int] = []
+    for timestamp, batch in enumerate(ind_loader, start=3601):
+        seen_ts.append(timestamp)
+        if batch.edge_src.numel() > 0:
+            assert bool((batch.edge_time == timestamp).all())
+    assert len(seen_ts) == 400 and seen_ts[0] == 3601 and seen_ts[-1] == 4000
+
+    # Empty inductive split: data.split() raises EmptyGraphError naming 'test_inductive',
+    # while slice_tgrab_splits() cleanly yields 400 empty snapshots over [3601, 4001).
+    empty_data = DGData.from_tgrab(
+        'tgrab-cause-effect-l1', **{**ind_kwargs, 'p_inductive': 0.0}
+    )
+    raised_empty = False
+    try:
+        empty_data.split()
+    except EmptyGraphError as exc:
+        raised_empty = True
+        assert 'test_inductive' in str(exc), (
+            f"EmptyGraphError did not name 'test_inductive': {exc}"
+        )
+    assert raised_empty, 'Expected EmptyGraphError on empty test_inductive split'
+
+    empty_ind_dg = slice_tgrab_splits(empty_data)['test_inductive']
+    assert empty_ind_dg.start_time == 3601 and empty_ind_dg.end_time == 4000
+    assert empty_ind_dg.num_edge_events == 0
+    empty_loader = DGDataLoader(
+        empty_ind_dg, batch_size=1, batch_unit='s', on_empty=None
+    )
+    empty_batches = list(empty_loader)
+    assert len(empty_batches) == 400
+    assert all(int(b.edge_src.numel()) == 0 for b in empty_batches)
+
+    return '400/400 scheduled [3601,4001); p_ind=0 raises EmptyGraphError & slices 400 empty'
+
+
+def verify_inductive_warmup_and_edgebank_reference() -> str:
+    """Verify inductive lag-256 warm-up exclusion vs independent Python-set EdgeBank."""
+    data = DGData.from_tgrab(
+        'tgrab-cause-effect-l256',
+        p=0.002,
+        test_inductive_ratio=0.1,
+        test_inductive_node_ratio=0.1,
+        p_inductive=0.02,
+        seed=0,
+    )
+    meta = get_tgrab_metadata(data)
+    ind_start, ind_end = meta.bounds_for('test_inductive')
+    eval_start = meta.eval_start_for('test_inductive')
+    assert (ind_start, ind_end) == (3831, 4256)
+    assert eval_start == 3831 + 256
+    assert ind_end - eval_start == 169
+
+    splits = slice_tgrab_splits(data)
+    train_batch = splits['train'].materialize(materialize_features=False)
+    model = EdgeBankPredictor(
+        train_batch.edge_src,
+        train_batch.edge_dst,
+        train_batch.edge_time,
+        N=meta.num_nodes,
+        memory_mode='unlimited',
+    )
+
+    # Online memory updates across val and test before test_inductive
+    for split_name in ('val', 'test'):
+        loader = DGDataLoader(
+            splits[split_name], batch_size=1, batch_unit='s', on_empty=None
+        )
+        for batch in loader:
+            if batch.edge_src.numel() > 0:
+                model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+
+    # Evaluate test_inductive: warm-up updates memory, scoring only for t >= eval_start
+    evaluator = TGRABEvaluator.from_metadata(meta)
+    eval_src, eval_dst = evaluator.eval_pairs()
+    ind_loader = DGDataLoader(
+        splits['test_inductive'], batch_size=1, batch_unit='s', on_empty=None
+    )
+    scored_snaps = 0
+    for timestamp, batch in enumerate(ind_loader, start=ind_start):
+        if timestamp >= eval_start:
+            y_pred = model(eval_src, eval_dst)
+            y_true = build_tgrab_targets(
+                eval_src, eval_dst, batch.edge_src, batch.edge_dst, meta.num_nodes
+            )
+            evaluator.update(y_pred, y_true, timestamp=timestamp)
+            scored_snaps += 1
+        if batch.edge_src.numel() > 0:
+            model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+
+    assert scored_snaps == 169, f'Expected 169 scored snapshots, got {scored_snaps}'
+    tgm_f1 = evaluator.compute()['f1']
+
+    # Independent pure-Python-set online EdgeBank reference over [eval_start, ind_end)
+    directed_by_t: Dict[int, Set[Tuple[int, int]]] = {}
+    edge_times = data.time[data.edge_mask].numpy()
+    edge_index = data.edge_index.numpy()
+    for (u, v), t in zip(edge_index, edge_times):
+        directed_by_t.setdefault(int(t), set()).add((int(u), int(v)))
+
+    eval_pairs = [(0, v) for v in range(1, meta.num_nodes)] + [
+        (v, 0) for v in range(1, meta.num_nodes)
+    ]
+    seen_edges: Set[Tuple[int, int]] = set()
+    ref_f1s: List[float] = []
+    for t in range(meta.num_snapshots):
+        snap_edges = directed_by_t.get(t, set())
+        if t >= eval_start:
+            tp = fp = fn = 0
+            for pair in eval_pairs:
+                pred = pair in seen_edges
+                true = pair in snap_edges
+                if pred and true:
+                    tp += 1
+                elif pred and not true:
+                    fp += 1
+                elif not pred and true:
+                    fn += 1
+            denom = 2 * tp + fp + fn
+            ref_f1s.append((2 * tp) / denom if denom > 0 else 0.0)
+        seen_edges.update(snap_edges)
+
+    assert len(ref_f1s) == 169
+    ref_f1 = float(sum(ref_f1s) / len(ref_f1s))
+    assert abs(tgm_f1 - ref_f1) < 1e-6, (
+        f'EdgeBank F1 mismatch: tgm={tgm_f1:.6f} vs ref={ref_f1:.6f}'
+    )
+
+    return f'l256 inductive EdgeBank F1={tgm_f1:.6f} == ref={ref_f1:.6f} over 169 snaps'
+
+
+def verify_configured_num_nodes_without_features() -> str:
+    """Verify TGRABMetadata preserves configured N when include_node_features=False."""
+    data = DGData.from_tgrab(
+        'tgrab-periodicity-det-k2-n1', seed=10, include_node_features=False
+    )
+    meta = get_tgrab_metadata(data)
+    assert data.static_node_x is None
+    assert data.num_nodes == 99, (
+        f'Expected observed data.num_nodes=99, got {data.num_nodes}'
+    )
+    assert meta.num_nodes == 100, f'Expected meta.num_nodes=100, got {meta.num_nodes}'
+    eval_src, eval_dst = TGRABEvaluator.from_metadata(meta).eval_pairs()
+    assert eval_src.numel() == 9900 and eval_dst.numel() == 9900
+
+    return 'data.num_nodes=99, meta.num_nodes=100, evaluator eval_pairs=9900'
 
 
 def main() -> int:
@@ -547,6 +771,15 @@ def main() -> int:
         ('Cause-Effect Math Invariants', verify_cause_effect_invariants),
         ('Long-Range Math Invariants', verify_long_range_invariants),
         ('TGM E2E (DTDG/CTDG) & Oracle', verify_tgm_e2e_and_oracle),
+        ('Scheduled Bounds & Empty Split', verify_scheduled_bounds_and_empty_split),
+        (
+            'Inductive Warm-up & EdgeBank Ref',
+            verify_inductive_warmup_and_edgebank_reference,
+        ),
+        (
+            'Configured N w/o Node Features',
+            verify_configured_num_nodes_without_features,
+        ),
     ]
 
     rows: List[Tuple[str, str, float, str]] = []
