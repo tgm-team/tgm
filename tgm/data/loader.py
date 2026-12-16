@@ -142,54 +142,43 @@ class DGDataLoader(_SkippableDataLoaderMixin, torch.utils.data.DataLoader):  # t
         self._slice_ends: dict = {}
         slice_start: List[int] | range
 
+        drop_last = kwargs.get('drop_last', False)
         if batch_time_delta.is_event_ordered:
             self._slice_op = dg.slice_events
-            start_idx, stop_idx = 0, dg.num_events
+            # slice_events and node_y_event_index use absolute storage positions.
+            start_idx = dg.event_offset
+            stop_idx = start_idx + dg.num_events
 
             if not count_node_labels and dg.num_node_labels > 0:
-                total = dg.num_events
-                node_y_pos = dg.node_y_event_index
-                is_node_y = torch.zeros(total, dtype=torch.bool)
-                is_node_y[node_y_pos] = True
+                is_node_y = torch.zeros(dg.num_events, dtype=torch.bool)
+                is_node_y[dg.node_y_event_index - start_idx] = True
                 non_label_pos = torch.where(~is_node_y)[0]
 
-                drop_last = kwargs.get('drop_last', False)
-                if drop_last:
-                    n_complete = len(non_label_pos) // batch_size
-                    starts = [
-                        int(non_label_pos[i * batch_size]) for i in range(n_complete)
-                    ]
-                    ends = [
-                        int(non_label_pos[(i + 1) * batch_size])
-                        for i in range(n_complete)
-                    ]
-                else:
-                    starts = [int(x) for x in non_label_pos[::batch_size]]
-                    ends = [int(x) for x in non_label_pos[batch_size::batch_size]] + [
-                        total
-                    ]
+                starts = (non_label_pos[::batch_size] + start_idx).tolist()
+                ends = starts[1:] + [stop_idx]
+                if drop_last and len(non_label_pos) % batch_size:
+                    starts.pop()
+                    ends.pop()
 
                 # Node label events that precede the first non-label event (e.g. the
                 # previous label timestamp that TGBSplit pulls into val/test splits)
                 # must land in the first batch rather than being silently dropped.
                 if starts:
-                    starts[0] = 0
+                    starts[0] = start_idx
 
                 self._slice_ends = dict(zip(starts, ends))
                 slice_start = starts
             else:
-                if kwargs.get('drop_last', False):
-                    slice_start = range(start_idx, stop_idx - batch_size, batch_size)
-                else:
-                    slice_start = range(start_idx, stop_idx, batch_size)
+                if drop_last:
+                    stop_idx -= dg.num_events % batch_size
+                slice_start = range(start_idx, stop_idx, batch_size)
         else:
             self._slice_op = dg.slice_time
             start_idx, stop_idx = dg.start_time, dg.end_time + 1
 
-            if kwargs.get('drop_last', False):
-                slice_start = range(start_idx, stop_idx - batch_size, batch_size)
-            else:
-                slice_start = range(start_idx, stop_idx, batch_size)
+            if drop_last:
+                stop_idx -= (stop_idx - start_idx) % batch_size
+            slice_start = range(start_idx, stop_idx, batch_size)
 
         super().__init__(
             slice_start, 1, shuffle=False, collate_fn=self, on_empty=on_empty, **kwargs

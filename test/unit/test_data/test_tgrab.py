@@ -1555,6 +1555,18 @@ def test_eval_start_times_and_scheduled_snapshots_across_all_tasks():
         assert total_edges == data.edge_index.shape[0]
 
 
+def test_event_stream_on_bounded_tgrab_splits():
+    data = generate_long_range(lag=4, distance=2, num_effect_steps=40)
+    views = slice_tgrab_splits(data)
+    for view, part in zip(views.values(), data.split()):
+        batches = list(DGDataLoader(view, batch_size=24, batch_unit='r'))
+        assert torch.equal(torch.cat([b.edge_time for b in batches]), part.time)
+        edges = torch.cat(
+            [torch.stack((b.edge_src, b.edge_dst), dim=1) for b in batches]
+        )
+        assert torch.equal(edges, part.edge_index)
+
+
 def test_astra_sparse_inductive_scheduled_snapshots_and_empty_split():
     # (a) Sparse inductive regime with leading & trailing empty snapshots
     data = DGData.from_tgrab(

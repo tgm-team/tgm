@@ -67,7 +67,6 @@ lr_data = DGData.from_tgrab('tgrab-long-range-l4-d2', seed=0)
 All T-GRAB generators default to `time_delta='s'` with integer snapshot timestamps $t \in \{0, 1, \dots, T-1\}$. Empty snapshots emit zero edge events rather than injecting fake `(0, 0)` self-loops. Use bounded views from `slice_tgrab_splits` to iterate cleanly:
 
 ```python
-from tgm import DGraph
 from tgm.data import DGData, DGDataLoader
 from tgm.data.tgrab import slice_tgrab_splits
 
@@ -78,15 +77,12 @@ full_data = DGData.from_tgrab('tgrab-long-range-l4-d2', seed=0)
 splits = slice_tgrab_splits(full_data)
 test_dg = splits['test']
 dtdg_loader = DGDataLoader(
-    test_dg, batch_size=1, batch_unit='s', on_empty=None
+    test_dg, batch_size=test_dg.time_delta.value, batch_unit=test_dg.time_delta.unit,
+    on_empty=None,
 )
 
-# CTDG event-stream iteration on a materialized DGData split
-# (training/streaming utilities only—see warning below)
-_, _, test_data = full_data.split()
-ctdg_loader = DGDataLoader(
-    DGraph(test_data), batch_size=200, batch_unit='r'
-)
+# CTDG event streaming on the same view, for use outside benchmark evaluation
+ctdg_loader = DGDataLoader(test_dg, batch_size=200, batch_unit='r')
 ```
 
 > **Warning (Do not use `batch_unit='r'` for T-GRAB benchmark evaluation)**: Event-count batching (`batch_size=200, batch_unit='r'`) splits edges that share the same snapshot timestamp across consecutive batch boundaries. It must **not** be used for T-GRAB benchmark evaluation: Paper §2 requires snapshot-aligned predict-then-update evaluation over complete scheduled snapshots (`batch_size=1, batch_unit='s', on_empty=None` on bounded `slice_tgrab_splits` views).

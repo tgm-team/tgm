@@ -33,7 +33,6 @@ from typing import Dict, List, Set, Tuple
 import numpy as np
 import torch
 
-from tgm import DGraph
 from tgm.data import DGData, DGDataLoader, TGRABSplit
 from tgm.data.tgrab import (
     TGRABEvaluator,
@@ -537,12 +536,10 @@ def verify_tgm_e2e_and_oracle() -> str:
         assert test_dg.start_time == test_start
         assert test_dg.end_time == test_end - 1
 
-        # 1) CTDG event-based loader ('r') on materialized DGData split
-        _, _, test_data = full_data.split()
-        test_ctdg = DGraph(test_data)
-        ctdg_loader = DGDataLoader(test_ctdg, batch_size=200, batch_unit='r')
+        # 1) CTDG event-based loader ('r') on the bounded test view
+        ctdg_loader = DGDataLoader(test_dg, batch_size=200, batch_unit='r')
         ctdg_edges = sum(int(batch.edge_src.numel()) for batch in ctdg_loader)
-        assert ctdg_edges == test_ctdg.num_edge_events == test_dg.num_edge_events, (
+        assert ctdg_edges == test_dg.num_edge_events, (
             f'{name}: CTDG loader edge count mismatch'
         )
 

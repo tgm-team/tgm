@@ -370,10 +370,11 @@ def slice_tgrab_splits(
         ValueError: If `data` does not carry `TGRABMetadata`.
 
     Note:
-        The returned bounded `DGraph` views are intended for time-ordered
-        (`batch_unit='s'`) iteration; for event-ordered (`batch_unit='r'`)
-        iteration on non-leading splits, materialize splits via `data.split()`
-        and construct `DGraph(split_data)` instead.
+        For evaluation, use one batch per snapshot. With a custom time delta
+        use `batch_unit=split_dg.time_delta.unit` and
+        `batch_size=split_dg.time_delta.value` for time-ordered graphs.
+        Event batching (`batch_unit='r'`) streams the edges in the view but
+        can split a timestamp across batches and omits empty snapshots.
     """
     meta = get_tgrab_metadata(data)
     full_dg = DGraph(data, device=device)
