@@ -269,9 +269,24 @@ class EdgeBankPredictor:
             ValueError: If input tensors do not have the same length, or are empty.
         """
         self._check_input_data(src, dst, ts)
-        self._window_end = torch.max(self._window_end, ts.max())
-        self._window_start = self._window_end - self._window_size
+        self.advance_time(ts.max())
         self.backend.update(src, dst, ts, self.window_start)
+
+    def advance_time(self, timestamp: int | float | torch.Tensor) -> None:
+        """Advance the memory window without inserting an edge.
+
+        Call after processing an empty snapshot so that expired edges are no
+        longer predicted in fixed mode. Earlier timestamps never rewind the
+        window. Unlimited memory retains all observed edges.
+
+        Args:
+            timestamp: Timestamp of the last completed snapshot, as a number
+                or a scalar tensor.
+        """
+        if isinstance(timestamp, torch.Tensor) and timestamp.ndim != 0:
+            raise ValueError('timestamp must be scalar')
+        self._window_end = self._window_end.clamp_min(timestamp)
+        self._window_start = self._window_end - self._window_size
 
     def __call__(
         self, query_src: torch.Tensor, query_dst: torch.Tensor
