@@ -277,6 +277,31 @@ class TGNMemory(torch.nn.Module):
 
 
 class TGNv2Memory(TGNMemory):
+    """An implementation of the TGNv2 memory module.
+
+    TGNv2 extends the TGN memory with source-target identification: the
+    message function additionally receives learnable encodings of the
+    source and destination node indices, which makes the model strictly
+    more expressive than TGN.
+
+    Args:
+        num_nodes (int): The number of nodes to save memories for.
+        raw_msg_dim (int): Dimension of raw messages (edge features).
+        memory_dim (int): Dimension of memory embeddings.
+        time_dim (int): Dimension of time encodings.
+        index_dim (int): Dimension of node index encodings. Must be positive.
+        message_module (torch.nn.Module): The message function which combines
+            source and destination memories, the raw message, the time encoding
+            and the source/destination index encodings (e.g. ``EncodeIndexMessage``).
+        aggregator_module (torch.nn.Module): The message aggregator function
+            which aggregates messages to the same node into a single representation.
+
+    Raises:
+        ValueError: If ``index_dim`` is not positive.
+
+    Reference: https://arxiv.org/abs/2411.03596
+    """
+
     def __init__(
         self,
         num_nodes: int,
