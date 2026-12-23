@@ -15,7 +15,7 @@ from tgm.exceptions import (
     BadHookProtocolError,
     UnresolvableHookDependenciesError,
 )
-from tgm.hooks import DGHook, StatefulHook
+from tgm.hooks import DGHook, StatefulDGHook
 from tgm.hooks.registry import list_hooks
 from tgm.nn import EncoderModule
 from tgm.util.logging import _get_logger, log_latency
@@ -104,7 +104,7 @@ class HookManager:
         self._ensure_valid_hook(hook)
         self._ensure_no_active_key()
         self._shared_hooks.append(hook)
-        if isinstance(hook, StatefulHook) and repr(hook) in self._shared_hooks_name:
+        if isinstance(hook, StatefulDGHook) and repr(hook) in self._shared_hooks_name:
             logger.warning(
                 "A stateful shared hook named '%s' is already registered. "
                 'HookManager.save_state() and load_state() identify hooks by name, '
@@ -135,7 +135,7 @@ class HookManager:
         self._ensure_no_active_key()
         self._key_to_hooks[key].append(hook)
         if (
-            isinstance(hook, StatefulHook)
+            isinstance(hook, StatefulDGHook)
             and repr(hook) in self._key_to_hooks_name[key]
         ):
             logger.warning(
@@ -207,12 +207,16 @@ class HookManager:
             self._ensure_valid_key(key)
 
         for hook in self._shared_hooks:
+            if not isinstance(hook, StatefulDGHook):
+                continue
             logger.debug('Resetting state for shared hook: %s', hook.__class__.__name__)
             hook.reset_state()
 
         keys_to_reset = [key] if key is not None else list(self._key_to_hooks.keys())
         for k in keys_to_reset:
             for h in self._key_to_hooks[k]:
+                if not isinstance(h, StatefulDGHook):
+                    continue
                 logger.debug('Resetting state for keyed hook: %s', h.__class__.__name__)
                 h.reset_state()
 
@@ -257,7 +261,7 @@ class HookManager:
 
     @staticmethod
     def _load_scope_state(
-        scope: str, hooks: Dict[str, DGHook], saved: Dict[str, Dict[str, Any]]
+        scope: str, hooks: Dict[str, StatefulDGHook], saved: Dict[str, Dict[str, Any]]
     ) -> None:
         if set(saved) != set(hooks):
             raise KeyError(
@@ -269,11 +273,11 @@ class HookManager:
 
     def _stateful_hooks_by_scope(
         self,
-    ) -> tuple[Dict[str, DGHook], Dict[str, Dict[str, DGHook]]]:
-        def _index(hooks: List[DGHook], scope: str) -> Dict[str, DGHook]:
-            indexed: Dict[str, DGHook] = {}
+    ) -> tuple[Dict[str, StatefulDGHook], Dict[str, Dict[str, StatefulDGHook]]]:
+        def _index(hooks: List[DGHook], scope: str) -> Dict[str, StatefulDGHook]:
+            indexed: Dict[str, StatefulDGHook] = {}
             for h in hooks:
-                if not isinstance(h, StatefulHook):
+                if not isinstance(h, StatefulDGHook):
                     continue
                 name = repr(h)
                 if name in indexed:
@@ -476,7 +480,7 @@ class HookManager:
     def _ensure_valid_hook(self, hook: Any) -> None:
         if not isinstance(hook, DGHook):
             raise BadHookProtocolError(
-                f'Cannot register hook {type(hook).__name__}: must implement __call__(dg: DGraph, batch: DGBatch) -> DGBatch, reset_state(), state_dict, load_state(), and requires and produces properties.'
+                f'Cannot register hook {type(hook).__name__}: must implement __call__(dg: DGraph, batch: DGBatch) -> DGBatch, and requires and produces properties.'
             )
 
     def _ensure_no_active_key(self) -> None:

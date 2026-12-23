@@ -24,6 +24,11 @@ class DGHook(Protocol):
 
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch: ...
 
+
+@runtime_checkable
+class StatefulDGHook(DGHook, Protocol):
+    r"""A `DGHook` that maintains internal state across calls."""
+
     def reset_state(self) -> None: ...
 
     @property
@@ -71,9 +76,6 @@ class BaseDGHook(ABC):
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         raise NotImplementedError
 
-    def reset_state(self) -> None:
-        pass
-
     def add_batch_attribute(self, batch: DGBatch, name: str, value: Any) -> None:
         """Add a new attribute to provided batch.
 
@@ -83,25 +85,41 @@ class BaseDGHook(ABC):
             name = f'{name}_{self._id}'
         setattr(batch, name, value)
 
+
+class StatelessHook(BaseDGHook):
+    """Base class for hooks without internal state."""
+
+    has_state: bool = False
+
+
+class StatefulHook(BaseDGHook):
+    """Base class for hooks that maintain internal state."""
+
+    has_state: bool = True
+
+    @abstractmethod
+    def reset_state(self) -> None:
+        """Reset the hook's internal state."""
+
     @property
+    @abstractmethod
     def state_dict(self) -> dict[str, Any]:
         """Snapshot of the hook's internal state.
 
         Tensors are detached and cloned to CPU, and containers (dict, set, list, tuple,
         numpy array) are deep-copied, so the snapshot is independent of the live hook.
-        Stateless hooks return an empty dict.
 
         Returns:
             dict[str, Any]: Mapping from state attribute name to its copied value.
         """
-        return {}
 
+    @abstractmethod
     def load_state(self, state: dict[str, Any]) -> None:
         """Restore the hook's internal state from a snapshot produced by `state_dict`.
 
         Tensors are moved to the device the hook currently uses. The hook must be
         constructed with the same configuration (e.g. `num_nodes`) as the one that
-        produced the snapshot. No-op for stateless hooks.
+        produced the snapshot.
 
         Args:
             state (dict[str, Any]): Snapshot previously returned by `state_dict`.
@@ -163,18 +181,6 @@ class BaseDGHook(ABC):
             else:
                 device = getattr(self, '_device', torch.device('cpu'))
             setattr(self, attr, _read_state_value(state[attr], device))
-
-
-class StatelessHook(BaseDGHook):
-    """Base class for hooks without internal state."""
-
-    has_state: bool = False
-
-
-class StatefulHook(BaseDGHook):
-    """Base class for hooks that maintain internal state."""
-
-    has_state: bool = True
 
 
 @dataclass(eq=False)

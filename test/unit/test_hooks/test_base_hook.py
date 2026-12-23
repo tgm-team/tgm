@@ -3,11 +3,11 @@ import pytest
 import torch
 
 from tgm import DGBatch, DGraph
-from tgm.hooks import StatefulHook, StatelessHook
+from tgm.hooks import DGHook, StatefulDGHook, StatefulHook, StatelessHook
 
 
 class _MixedStateHook(StatefulHook):
-    """Exercises BaseDGHook snapshot helpers across the stored value types."""
+    """Exercises StatefulHook snapshot helpers across the stored value types."""
 
     _STATE_ATTRIBUTES = [
         'x',
@@ -91,7 +91,10 @@ def test_load_state_rejects_missing_attribute():
         hook.load_state(snapshot)
 
 
-def test_stateless_hook_state_is_empty():
+def test_stateless_hook_has_no_state_api():
     hook = _PlainHook()
-    assert hook.state_dict == {}
-    hook.load_state({'ignored': 1})
+    assert isinstance(hook, DGHook)
+    assert not isinstance(hook, StatefulDGHook)
+    assert not hasattr(hook, 'state_dict')
+    assert not hasattr(hook, 'load_state')
+    assert not hasattr(hook, 'reset_state')

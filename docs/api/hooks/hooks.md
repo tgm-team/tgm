@@ -1,6 +1,7 @@
 ## Base Classes
 
 ::: tgm.hooks.DGHook
+::: tgm.hooks.StatefulDGHook
 ::: tgm.hooks.StatelessHook
 ::: tgm.hooks.StatefulHook
 
