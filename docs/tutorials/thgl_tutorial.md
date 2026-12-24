@@ -247,7 +247,7 @@ model = EdgeBankPredictor(
     train_data.edge_src,
     train_data.edge_dst,
     train_data.edge_time,
-    backend='lookup',  # Dense backend needs O(N^2) memory
+    N=test_dg.num_nodes,
 )
 
 
