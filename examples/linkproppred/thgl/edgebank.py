@@ -44,19 +44,49 @@ def eval(
     evaluator: Evaluator,
 ) -> float:
     perf_list = []
-    for batch in tqdm(loader):
-        for idx, neg_batch in enumerate(batch.neg_batch_list):
-            query_src = batch.edge_src[idx].repeat(len(neg_batch) + 1)
-            query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), neg_batch])
 
-            y_pred = model(query_src, query_dst)
-            input_dict = {
-                'y_pred_pos': y_pred[0],
-                'y_pred_neg': y_pred[1:],
-                'eval_metric': [METRIC_TGB_LINKPROPPRED],
-            }
-            perf_list.append(evaluator.eval(input_dict)[METRIC_TGB_LINKPROPPRED])
-        model.update(batch.edge_src, batch.edge_dst, batch.edge_time)
+    # A timestamp can span several batches (and a batch several timestamps). To avoid
+    # leaking edges from the query timestamp, edges are buffered and only committed to
+    # memory once all queries of their timestamp have been answered.
+    pending: list = []
+
+    def _commit_pending() -> None:
+        if pending:
+            model.update(*(torch.cat(x) for x in zip(*pending)))
+            pending.clear()
+
+    for batch in tqdm(loader):
+        _, counts = torch.unique_consecutive(batch.edge_time, return_counts=True)
+        start = 0
+        for count in counts.tolist():
+            end = start + count
+            if pending and batch.edge_time[start] != pending[-1][2][-1]:
+                _commit_pending()
+
+            for idx in range(start, end):
+                neg_batch = batch.neg_batch_list[idx]
+                query_src = batch.edge_src[idx].repeat(len(neg_batch) + 1)
+                query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), neg_batch])
+
+                y_pred = model(query_src, query_dst)
+                input_dict = {
+                    'y_pred_pos': y_pred[0],
+                    'y_pred_neg': y_pred[1:],
+                    'eval_metric': [METRIC_TGB_LINKPROPPRED],
+                }
+                perf_list.append(evaluator.eval(input_dict)[METRIC_TGB_LINKPROPPRED])
+
+            pending.append(
+                (
+                    batch.edge_src[start:end],
+                    batch.edge_dst[start:end],
+                    batch.edge_time[start:end],
+                )
+            )
+            start = end
+
+    # Memory carries over to the next split
+    _commit_pending()
 
     return float(np.mean(perf_list))
 
@@ -107,6 +137,7 @@ model = EdgeBankPredictor(
     memory_mode=args.memory_mode,
     window_ratio=args.window_ratio,
     pos_prob=args.pos_prob,
+    backend='lookup',  # Dense backend needs O(N^2) memory
 )
 
 with hm.activate('val'):
