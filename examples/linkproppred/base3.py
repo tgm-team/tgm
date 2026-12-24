@@ -97,6 +97,7 @@ edgebank_model = EdgeBankPredictor(
     memory_mode='fixed',
     window_ratio=args.window_ratio,
     pos_prob=args.pos_prob,
+    backend='lookup',  # Dense backend needs O(N^2) memory
 )
 
 tcomem_model = tCoMemPredictor(

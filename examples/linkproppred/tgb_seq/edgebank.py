@@ -50,11 +50,9 @@ def eval(
 ) -> float:
     perf_list = []
     for batch in tqdm(loader):
-        negs_per_pos = len(batch.neg)
-
-        for idx in range(negs_per_pos):
-            query_src = batch.edge_src[idx].repeat(negs_per_pos + 1)
-            query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), batch.neg[idx]])
+        for idx, neg_batch in enumerate(batch.neg):
+            query_src = batch.edge_src[idx].repeat(len(neg_batch) + 1)
+            query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), neg_batch])
 
             y_pred = model(query_src, query_dst)
             y_pred_pos, y_pred_neg = y_pred[0].unsqueeze(0), y_pred[1:]
@@ -103,7 +101,7 @@ class TGBSEQ_NegativeEdgeSamplerHook(StatelessHook):
             batch.neg = self.negs[self.neg_idx : self.neg_idx + batch_size]  # type: ignore
             self.neg_idx += batch_size
         else:
-            size = (self.num_negs, batch_size)
+            size = (batch_size, self.num_negs)
             batch.neg = torch.randint(  # type: ignore
                 self.low, self.high, size, dtype=torch.int32, device=dg.device
             )
@@ -141,8 +139,8 @@ hm.register(
     ),
 )
 
-val_loader = DGDataLoader(val_dg, args.bsize, hook_manager=hm, drop_last=True)
-test_loader = DGDataLoader(test_dg, args.bsize, hook_manager=hm, drop_last=True)
+val_loader = DGDataLoader(val_dg, args.bsize, hook_manager=hm)
+test_loader = DGDataLoader(test_dg, args.bsize, hook_manager=hm)
 
 train_data = train_dg.materialize(materialize_features=False)
 model = EdgeBankPredictor(
@@ -152,6 +150,7 @@ model = EdgeBankPredictor(
     memory_mode=args.memory_mode,
     window_ratio=args.window_ratio,
     pos_prob=args.pos_prob,
+    backend='lookup',  # Dense backend needs O(N^2) memory
 )
 
 with hm.activate('val'):
