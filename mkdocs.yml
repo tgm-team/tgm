@@ -13,6 +13,8 @@ nav:
       - Temporal Graph Construction: tutorials/dgraph_tutorial.md
       - Time Management: tutorials/time_delta_tutorial.md
       - Hooks: tutorials/hook_tutorial.md
+      - TGB-Seq: tutorials/tgb_seq_tutorial.md
+      - THGL: tutorials/thgl_tutorial.md
 
   - API Reference:
       - Dynamic Graphs:
