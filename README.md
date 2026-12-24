@@ -5,7 +5,7 @@
 <div align="center">
 <h3 style="font-size: 22px">Efficient and Modular ML on Temporal Graphs</h3>
 <a href="https://tgm.readthedocs.io/en/latest"/><strong style="font-size: 18px;"/>Read Our Docs»</strong></a>
-<a href="https://arxiv.org/abs/2510.07586"/><strong style="font-size: 18px;"/>Read Our Paper»</strong></a>
+<a href="https://proceedings.iclr.cc/paper_files/paper/2026/hash/d978cd64d598bbaf6a2fff1d6864d601-Abstract-Conference.html"/><strong style="font-size: 18px;"/>Read Our Paper»</strong></a>
 <br/>
 <br/>
 
@@ -31,7 +31,7 @@ It provides a unified abstraction for both discrete and continuous-time graphs, 
 - **Unified Temporal API**: supports both continuous-time and discrete-time graphs, and graph discretization
 - **Efficiency**: ~7.8× faster training and ~175× faster discretization vs. existing research libraries
 - **Research-Oriented**: modular hook framework standardizes workflows for link, node, and graph-level tasks
-- **Datasets**: built-in support for popular datasets (e.g., TGB[^12])
+- **Datasets**: built-in support for popular datasets (e.g., TGB[^12], TGB-Seq[^18])
 
 ### Supported Methods
 
@@ -93,7 +93,7 @@ TGM is organized as a **three-layer architecture**:
    - Supports node-, link-, and graph-level prediction.
 
 > \[!TIP\]
-> Check out [our paper](https://arxiv.org/abs/2510.07586) for technical details.
+> Check out [our paper](https://proceedings.iclr.cc/paper_files/paper/2026/hash/d978cd64d598bbaf6a2fff1d6864d601-Abstract-Conference.html) for technical details.
 
 ### Minimal Example
 
@@ -183,14 +183,18 @@ python examples/linkproppred/tgat.py --dataset tgbl-wiki --device cuda
 
 ## Citation
 
-If you use TGM in your work, please cite [our paper](https://arxiv.org/abs/2510.07586):
+If you use TGM in your work, please cite [our paper](https://proceedings.iclr.cc/paper_files/paper/2026/hash/d978cd64d598bbaf6a2fff1d6864d601-Abstract-Conference.html):
 
 ```bibtex
-@misc{chmura2025tgm,
-  title  = {TGM: A Modular and Efficient Library for Machine Learning on Temporal Graphs},
-  author = {Chmura, Jacob and Huang, Shenyang and Ngo, Tran Gia Bao and Parviz, Ali and Poursafaei, Farimah and Leskovec, Jure and Bronstein, Michael and Rabusseau, Guillaume and Fey, Matthias and Rabbany, Reihaneh},
-  year   = {2025},
-  note   = {arXiv:2510.07586}
+@inproceedings{ICLR2026_d978cd64,
+ author = {Chmura, Jacob and Huang, Shenyang(Andy) and Ngo, Tran Gia Bao and Parviz, Ali and Poursafaei, Farimah and Leskovec, Jure and Bronstein, Michael and Rabusseau, Guillaume and Fey, Matthias and Rabbany, Reihaneh},
+ booktitle = {International Conference on Learning Representations},
+ editor = {C. Vondrick and B. Hariharan and C. Raffel and L. Pinto and D. Yang and A. Faust},
+ pages = {134412--134461},
+ title = {TGM: A Modular and Efficient Library for Machine Learning on Temporal Graphs},
+ url = {https://proceedings.iclr.cc/paper_files/paper/2026/file/d978cd64d598bbaf6a2fff1d6864d601-Paper-Conference.pdf},
+ volume = {2026},
+ year = {2026}
 }
 ```
 
@@ -203,6 +207,8 @@ We welcome contributions. If you encounter problems or would like to propose a n
 ## References
 
 [^12]: [Temporal Graph Benchmark](https://tgb.complexdatalab.com/)
+
+[^18]: [TGB-Seq](https://tgb-seq.github.io/)
 
 [^1]: [Towards Better Evaluation for Dynamic Link Prediction](https://arxiv.org/abs/2207.10128)
 
