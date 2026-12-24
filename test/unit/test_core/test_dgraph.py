@@ -186,10 +186,10 @@ def test_init_gpu(data):
     torch.testing.assert_close(dg.node_type, data.node_type.to('cuda'))
 
     torch.testing.assert_close(
-        dg.node_y_nids, torch.empty(0, torch.int32, device='cuda')
+        dg.node_y_nids, torch.empty(0, dtype=torch.int32, device='cuda')
     )
     torch.testing.assert_close(
-        dg.node_y_time, torch.empty(0, torch.int64, device='cuda')
+        dg.node_y_time, torch.empty(0, dtype=torch.int64, device='cuda')
     )
     assert dg.node_y is None
     assert dg.node_y_dim is None
