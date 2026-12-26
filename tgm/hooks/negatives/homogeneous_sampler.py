@@ -105,6 +105,13 @@ class HistoricalNegativeEdgeSamplerHook(StatefulHook):
         self._memory = None
         self._count = 0
 
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        return self._build_state(attributes=['_memory', '_count'])
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        self._load_state_from_attributes(state, attributes=['_memory', '_count'])
+
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         if self._count == 0:
             neg = torch.full(

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tgm import DGraph
+from tgm import DGBatch, DGraph
 from tgm.data import DGData, DGDataLoader
 from tgm.hooks import EdgeEventsSeenNodesTrackHook
 from tgm.hooks.hook_manager import HookManager
@@ -115,3 +115,34 @@ def test_move_device_seen_nodes_track_hook():
 def test_seen_nodes_track_hook_bad_init():
     with pytest.raises(ValueError):
         EdgeEventsSeenNodesTrackHook(-1)
+
+
+def test_loaded_state_matches_call_output(dg):
+    history = DGBatch(
+        edge_src=torch.tensor([2], dtype=torch.int32),
+        edge_dst=torch.tensor([3], dtype=torch.int32),
+        edge_time=torch.tensor([1]),
+    )
+
+    def _query() -> DGBatch:
+        return DGBatch(
+            edge_src=torch.tensor([0], dtype=torch.int32),
+            edge_dst=torch.tensor([1], dtype=torch.int32),
+            edge_time=torch.tensor([2]),
+            node_y_nids=torch.tensor([3], dtype=torch.int32),
+            node_y_time=torch.tensor([2]),
+            node_y=torch.zeros(1, 1),
+        )
+
+    hook_x = EdgeEventsSeenNodesTrackHook(6)
+    hook_x(dg, history)
+    state_a = hook_x.state_dict
+
+    out_x = hook_x(dg, _query())
+    hook_y = EdgeEventsSeenNodesTrackHook(6)
+    hook_y.load_state(state_a)
+    out_y = hook_y(dg, _query())
+
+    assert torch.equal(out_x.seen_nodes, out_y.seen_nodes)
+    assert torch.equal(out_x.batch_nodes_mask, out_y.batch_nodes_mask)
+    assert out_x.seen_nodes.tolist() == [3]

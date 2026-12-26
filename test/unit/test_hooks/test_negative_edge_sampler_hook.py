@@ -359,6 +359,50 @@ def test_node_type_sampling_dependencies():
     assert hook_with_id.produces == {'neg_foo', 'neg_time_foo', 'valid_neg_mask_foo'}
 
 
+def _assert_same_negative_output(left: DGBatch, right: DGBatch) -> None:
+    assert torch.equal(left.neg, right.neg)
+    assert torch.equal(left.neg_time, right.neg_time)
+    assert torch.equal(left.valid_neg_mask, right.valid_neg_mask)
+
+
+def test_loaded_state_matches_historical_call_output(data_test_hst_sampling):
+    dg = DGraph(data_test_hst_sampling)
+    hook_x = HistoricalNegativeEdgeSamplerHook()
+    hook_x(dg, dg.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
+
+    torch.manual_seed(0)
+    out_x = hook_x(dg, dg.slice_events(4, 8).materialize())
+    hook_y = HistoricalNegativeEdgeSamplerHook()
+    hook_y.load_state(state_a)
+    torch.manual_seed(0)
+    out_y = hook_y(dg, dg.slice_events(4, 8).materialize())
+
+    _assert_same_negative_output(out_x, out_y)
+    assert out_x.valid_neg_mask.any()
+
+
+def test_loaded_state_matches_node_type_call_output(data_test_node_type_sampling):
+    dg = DGraph(data_test_node_type_sampling)
+
+    def _hook() -> NodeTypeNegativeSamplerHook:
+        return NodeTypeNegativeSamplerHook(num_nodes=dg.num_nodes)
+
+    hook_x = _hook()
+    hook_x(dg, dg.slice_events(0, 4).materialize())
+    state_a = hook_x.state_dict
+
+    torch.manual_seed(0)
+    out_x = hook_x(dg, dg.slice_events(4, 8).materialize())
+    hook_y = _hook()
+    hook_y.load_state(state_a)
+    torch.manual_seed(0)
+    out_y = hook_y(dg, dg.slice_events(4, 8).materialize())
+
+    _assert_same_negative_output(out_x, out_y)
+    assert out_x.valid_neg_mask.any()
+
+
 def test_node_type_sampling_bad_init():
     """Hook should raise ValueError when num_nodes <= 0."""
     with pytest.raises(ValueError, match='num_nodes must be a positive integer'):

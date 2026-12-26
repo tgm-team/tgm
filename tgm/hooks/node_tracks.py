@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 
 from tgm import DGBatch, DGraph
@@ -41,6 +43,13 @@ class EdgeEventsSeenNodesTrackHook(StatefulHook):
     def reset_state(self) -> None:
         logger.debug('Reset state of the hook')
         self._seen_mask.fill_(False)
+
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        return self._build_state(attributes=['_seen_mask'])
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        self._load_state_from_attributes(state, attributes=['_seen_mask'])
 
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         self._move_to_device_if_needed(dg.device)  # No-op after first batch

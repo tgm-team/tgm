@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import warnings
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 import torch
 
@@ -130,6 +130,22 @@ class RecencyNeighborHook(StatefulHook, SeedableHook):
 
         if self._nbr_feats is not None:
             self._nbr_feats.zero_()
+
+    _STATE_ATTRIBUTES = [
+        '_nbr_ids',
+        '_nbr_times',
+        '_write_pos',
+        '_nbr_feats',
+        '_edge_x_dim',
+        '_need_to_initialize_nbr_feats',
+    ]
+
+    @property
+    def state_dict(self) -> dict[str, Any]:
+        return self._build_state(attributes=self._STATE_ATTRIBUTES)
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        self._load_state_from_attributes(state, attributes=self._STATE_ATTRIBUTES)
 
     def __call__(self, dg: DGraph, batch: DGBatch) -> DGBatch:
         self._initialize_nbr_feats_if_needed(dg)
