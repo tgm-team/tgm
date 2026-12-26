@@ -77,6 +77,32 @@ def test_fixed_time_window(backend, pos_prob):
 
 
 @pytest.mark.parametrize('backend', ['vectorized', 'lookup'])
+@pytest.mark.parametrize('mode', ['fixed', 'unlimited'])
+def test_advance_time_without_edges(backend, mode):
+    src = torch.tensor([0, 1])
+    dst = torch.tensor([1, 2])
+    bank = EdgeBankPredictor(
+        src,
+        dst,
+        torch.tensor([0, 4]),
+        memory_mode=mode,
+        window_ratio=0.5,
+        backend=backend,
+        **_backend_kwargs(backend),
+    )
+    bank.advance_time(6)
+    assert bank(src, dst)[1] == 1  # inclusive cutoff
+    bank.advance_time(7)
+    bank.advance_time(5)
+    assert bank.window_end == 7
+    assert bank(src, dst)[1] == (mode == 'unlimited')
+    bank.update(src[1:], dst[1:], torch.tensor([8]))
+    assert bank(src, dst)[1] == 1
+    with pytest.raises(ValueError, match='scalar'):
+        bank.advance_time(torch.tensor([9, 10]))
+
+
+@pytest.mark.parametrize('backend', ['vectorized', 'lookup'])
 def test_complete_eviction_fixed_time_window(backend):
     src = torch.Tensor([1, 2, 3, 4, 5, 6])
     dst = torch.Tensor([2, 3, 4, 5, 6, 7])

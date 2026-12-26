@@ -169,4 +169,4 @@ submitit*
 .claude/
 
 # TGB-seq data cache
-data/
+/data/

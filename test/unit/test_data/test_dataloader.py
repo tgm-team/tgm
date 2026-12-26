@@ -449,3 +449,31 @@ def test_count_node_labels_false_drop_last_includes_leading_node_y():
     assert b0.edge_src.numel() == 3
     assert b0.node_y_nids is not None
     assert b0.node_y_nids.numel() == 1
+
+
+@pytest.mark.parametrize('drop_last', [True, False])
+@pytest.mark.parametrize('unit', ['r', 's'])
+def test_loader_uses_absolute_positions_in_bounded_views(drop_last, unit):
+    # The event slice starts partway through timestamp 2. Both bounds matter.
+    edges = torch.arange(16, dtype=torch.int32).reshape(-1, 2)
+    times = torch.tensor([0, 1, 2, 2, 3, 4, 5, 6])
+    dg = DGraph(DGData.from_raw(times, edges, time_delta='s'))
+    view = dg.slice_time(2, 6).slice_events(3, 8)
+    batches = list(
+        DGDataLoader(view, batch_size=2, batch_unit=unit, drop_last=drop_last)
+    )
+    assert len(batches) == 2
+    assert torch.cat([b.edge_src for b in batches]).tolist() == [6, 8, 10, 12]
+
+
+@pytest.mark.parametrize('drop_last', [True, False])
+def test_event_loader_rebases_labels_in_bounded_views(drop_last):
+    # Positions [2, 6) are label, edge, label, edge. The leading label
+    # belongs to the first batch, even though the first edge is at index 3.
+    view = _make_interleaved_node_y_graph().slice_events(2, 6)
+    batches = list(
+        DGDataLoader(view, batch_size=2, count_node_labels=False, drop_last=drop_last)
+    )
+    assert len(batches) == 1
+    assert batches[0].edge_time.tolist() == [2, 4]
+    assert batches[0].node_y_nids.tolist() == [1, 2]

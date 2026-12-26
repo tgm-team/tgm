@@ -232,6 +232,17 @@ class DGraph:
         return self._storage.get_num_events(self._slice)
 
     @_logged_cached_property
+    def event_offset(self) -> int:
+        """Absolute event index at which this view starts in the underlying storage."""
+        start_idx = self._slice.start_idx or 0
+        start_time = self._slice.start_time
+        if start_time is None or start_time == 0:
+            return start_idx
+        # An event bound can cut into the middle of the first timestamp.
+        prefix = DGSliceTracker(end_time=start_time - 1)
+        return max(start_idx, self._storage.get_num_events(prefix))
+
+    @_logged_cached_property
     def _edges_cpu(self) -> Tuple[Tensor, Tensor, Tensor]:
         return self._storage.get_edges(self._slice)
 
