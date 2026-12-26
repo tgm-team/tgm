@@ -15,14 +15,14 @@ pip install -e .[examples]
 After installing the dependencies, you can run any supported model on any `TGB-Seq` benchmark dataset. For instance, `EdgeBank` dynamic link prediction on [`GoogleLocal`](https://tgb-seq.github.io/datasets/#googlelocal):
 
 ```
-python examples/linkproppred/tgb_seq/edgebank.py --dataset GoogleLocal --device cuda
+python examples/linkproppred/tgb_seq/edgebank.py --dataset GoogleLocal
 ```
 
 To view the full list of available datasets, please visit the [`TGB-Seq` dataset page.](https://tgb-seq.github.io/datasets/)
 
 > \[!NOTE\]
 > By default, our link prediction examples on `TGB-Seq` default to `GoogleLocal`.
-> Examples run on CPU by default; use the `--device` flag to override this as shown above.
+> Examples run on CPU.
 
 ## `TGB-Seq` dataload
 
@@ -72,7 +72,7 @@ class TGBSEQ_NegativeEdgeSamplerHook(StatelessHook):
             batch.neg = self.negs[self.neg_idx : self.neg_idx + batch_size]
             self.neg_idx += batch_size
         else:
-            size = (self.num_negs, batch_size)
+            size = (batch_size, self.num_negs)
             batch.neg = torch.randint(
                 self.low, self.high, size, dtype=torch.int32, device=dg.device
             )
@@ -104,11 +104,9 @@ def eval(
 ) -> float:
     perf_list = []
     for batch in tqdm(loader):
-        negs_per_pos = len(batch.neg)
-
-        for idx in range(negs_per_pos):
-            query_src = batch.edge_src[idx].repeat(negs_per_pos + 1)
-            query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), batch.neg[idx]])
+        for idx, neg_batch in enumerate(batch.neg):
+            query_src = batch.edge_src[idx].repeat(len(neg_batch) + 1)
+            query_dst = torch.cat([batch.edge_dst[idx].unsqueeze(0), neg_batch])
 
             y_pred = model(query_src, query_dst)
             y_pred_pos, y_pred_neg = y_pred[0].unsqueeze(0), y_pred[1:]
@@ -136,13 +134,14 @@ hm.register(
     ),
 )
 
-test_loader = DGDataLoader(test_dg, batch_size=200, hook_manager=hm, drop_last=True)
+test_loader = DGDataLoader(test_dg, batch_size=200, hook_manager=hm)
 
 train_data = train_dg.materialize(materialize_features=False)
 model = EdgeBankPredictor(
     train_data.edge_src,
     train_data.edge_dst,
     train_data.edge_time,
+    backend='lookup',  # Dense backend needs O(N^2) memory
 )
 
 
