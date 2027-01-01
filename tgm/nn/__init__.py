@@ -26,6 +26,8 @@ from .modules import (
     MLPMixer,
     tCoMemPredictor,
     PopTrackPredictor,
+    MemoryModule,
+    MemoryUpdate,
 )
 
 from .base import EncoderModule
@@ -48,6 +50,8 @@ __all__ = [
     'tCoMemPredictor',
     'TGNMemory',
     'TGNv2Memory',
+    'MemoryModule',
+    'MemoryUpdate',
     'NCNPredictor',
     'PopTrackPredictor',
     'EncoderModule',

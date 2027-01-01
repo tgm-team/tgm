@@ -17,6 +17,7 @@
 
 ## Modules
 
+::: tgm.nn.modules.memory
 ::: tgm.nn.modules.edgebank
 ::: tgm.nn.modules.time_encoding
 ::: tgm.nn.modules.attention

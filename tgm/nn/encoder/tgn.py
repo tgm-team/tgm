@@ -5,9 +5,9 @@ import torch
 from torch import Tensor
 from torch.nn import GRUCell
 from torch_geometric.nn import TransformerConv
-from torch_geometric.nn.inits import zeros
 from torch_geometric.utils import scatter
 
+from ..modules.memory import MemoryModule, MemoryUpdate
 from ..modules.time_encoding import Time2Vec
 
 
@@ -102,7 +102,7 @@ class EncodeIndexMessage(torch.nn.Module):
 TGNMessageStoreType = Dict[int, Tuple[Tensor, Tensor, Tensor, Tensor]]
 
 
-class TGNMemory(torch.nn.Module):
+class TGNMemory(MemoryModule):
     r"""The Temporal Graph Network (TGN) memory model from the
     `"Temporal Graph Networks for Deep Learning on Dynamic Graphs"
     <https://arxiv.org/abs/2006.10637>`_ paper.
@@ -135,11 +135,9 @@ class TGNMemory(torch.nn.Module):
         message_module: torch.nn.Module,
         aggregator_module: torch.nn.Module,
     ):
-        super().__init__()
+        super().__init__(num_nodes, memory_dim)
 
-        self.num_nodes = num_nodes
         self.raw_msg_dim = raw_msg_dim
-        self.memory_dim = memory_dim
         self.time_dim = time_dim
 
         self.msg_s_module = message_module
@@ -148,18 +146,10 @@ class TGNMemory(torch.nn.Module):
         self.time_enc = Time2Vec(time_dim=time_dim)
         self.memory_updater = GRUCell(message_module.out_channels, memory_dim)
 
-        self.register_buffer('memory', torch.empty(num_nodes, memory_dim))
-        self.register_buffer('last_update', torch.empty(num_nodes, dtype=torch.long))
-        self.register_buffer('_assoc', torch.empty(num_nodes, dtype=torch.long))
-
         self.msg_s_store: TGNMessageStoreType = {}
         self.msg_d_store: TGNMessageStoreType = {}
 
         self.reset_parameters()
-
-    @property
-    def device(self) -> torch.device:
-        return self.time_enc.w.weight.device
 
     def reset_parameters(self) -> None:
         if hasattr(self.msg_s_module, 'reset_parameters'):
@@ -172,12 +162,8 @@ class TGNMemory(torch.nn.Module):
         self.reset_state()
 
     def reset_state(self) -> None:
-        zeros(self.memory)
-        zeros(self.last_update)
+        super().reset_state()
         self._reset_message_store()
-
-    def detach(self) -> None:
-        self.memory.detach_()
 
     def forward(self, n_id: Tensor) -> Tuple[Tensor, Tensor]:
         if self.training:
@@ -187,9 +173,10 @@ class TGNMemory(torch.nn.Module):
 
         return memory, last_update
 
-    def update_state(
-        self, src: Tensor, dst: Tensor, t: Tensor, raw_msg: Tensor
-    ) -> None:
+    def update_state(self, update: MemoryUpdate) -> None:
+        update.require('raw_msg')
+        src, dst, t, raw_msg = update.src, update.dst, update.t, update.raw_msg
+        assert raw_msg is not None
         n_id = torch.cat([src, dst]).unique()
 
         if self.training:
