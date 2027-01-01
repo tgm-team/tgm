@@ -44,7 +44,7 @@ class TGCN(torch.nn.Module):
         edge_weight: torch.Tensor | None = None,
         H: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        f"""Forward pass.
+        """Forward pass.
 
         Args:
             node_x (PyTorch Tensor): Node features.

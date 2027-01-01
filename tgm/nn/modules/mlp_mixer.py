@@ -32,7 +32,7 @@ class FeedForwardNet(nn.Module):
         )
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        f"""Forward pass.
+        """Forward pass.
 
         Args:
             X (PyTorch Float Tensor): Input tensor
@@ -81,8 +81,9 @@ class MLPMixer(nn.Module):
         )
 
     def forward(self, node_x: torch.Tensor) -> torch.Tensor:
-        f"""Forward pass.
-        Eq. 6 (Section  3.2)
+        """Forward pass.
+
+        Eq. 6 (Section 3.2).
 
         Args:
             node_x (PyTorch Float Tensor): Input tensor

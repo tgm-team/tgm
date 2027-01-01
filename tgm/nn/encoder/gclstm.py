@@ -78,7 +78,7 @@ class GCLSTM(torch.nn.Module):
         C: torch.Tensor | None = None,
         lambda_max: torch.Tensor | None = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        f"""Forward pass.
+        """Forward pass.
 
         Args:
             node_x (PyTorch Float Tensor): Node features.

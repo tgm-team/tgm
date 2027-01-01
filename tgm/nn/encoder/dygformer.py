@@ -249,12 +249,12 @@ class DyGFormer(nn.Module):
         neighbours_time: torch.Tensor,
         neighbours_edge_feat: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        f"""Forward pass.
+        """Forward pass.
 
         Args:
             node_x (PyTorch Float Tensor): Node features.
             edge_index (PyTorch Tensor): Graph edge indices.
-            edge_feat (PyTorch Tensor): Edge feature vector.
+            edge_time (PyTorch Tensor): Edge event timestamps.
             neighbours (PyTorch Tensor): Neighbours of src and dst nodes from edge_index
             neighbours_time (PyTorch Tensor): Interaction time of src/dst nodes and their neighbours
             neighbours_edge_feat (PyTorch Tensor): Features of edge between src/dst nodes and their neighbours

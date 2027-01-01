@@ -114,7 +114,7 @@ class RandomProjectionModule(nn.Module):
         )
 
     def forward(self, src: torch.Tensor, dst: torch.Tensor) -> torch.Tensor:
-        f"""Forward pass.
+        """Forward pass.
         Get pairwise feature for given source nodes and destination nodes.
 
         Args:
@@ -156,14 +156,12 @@ class RandomProjectionModule(nn.Module):
         dst: torch.Tensor,
         time: torch.Tensor,
     ) -> None:
-        f"""Updating the temporal walk matrices after observing a batch of interactions
+        """Updating the temporal walk matrices after observing a batch of interactions.
 
         Args:
             src (PyTorch Tensor): Source node IDs
             dst (PyTorch Tensor): Destination node IDs.
             time (PyTorch Tensor): edge event time
-
-        Returns:
         """
         next_time = time[-1].unsqueeze(0)
         time_weight = torch.exp(-self.time_decay_weight * (next_time - time))[:, None]
@@ -194,7 +192,7 @@ class RandomProjectionModule(nn.Module):
         self.now_time.data = next_time.clone().detach()
 
     def get_random_projections(self, node_ids: torch.Tensor) -> torch.Tensor:
-        f"""Get the random projections of the give node ids
+        """Get the random projections of the given node ids.
 
         Args:
             node_ids (PyTorch Tensor): List of nodes.
@@ -211,12 +209,10 @@ class RandomProjectionModule(nn.Module):
         self,
         reset_zero: bool = True,
     ) -> None:
-        f"""Get the random projections of the give node ids
+        """Reset the random projections of the temporal walk matrices.
 
         Args:
             reset_zero (bool): whether reset temporal walk matrices to zero
-
-        Returns:
         """
         for i in range(1, self.num_layer + 1):
             nn.init.zeros_(self.random_projections[i])
@@ -232,12 +228,10 @@ class RandomProjectionModule(nn.Module):
         ]
 
     def reload_random_projections(self, random_projections: Tuple) -> None:
-        f"""Reload the random projections
+        """Reload the random projections.
 
         Args:
             random_projections (Tuple): tuple of (now_time,random_projections)
-
-        Returns:
         """
         if len(random_projections) != 2:
             raise ValueError('Expected a tuple of (now_time, random_projections)')
@@ -330,7 +324,7 @@ class TPNet(nn.Module):
         neighbours_time: torch.Tensor,
         neighbours_edge_feat: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        f"""Forward pass.
+        """Forward pass.
 
         Args:
             node_x (PyTorch Float Tensor): Node features.

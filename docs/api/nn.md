@@ -6,6 +6,7 @@
 ::: tgm.nn.encoder.tpnet
 ::: tgm.nn.encoder.gclstm
 ::: tgm.nn.encoder.tgcn
+::: tgm.nn.encoder.tgat
 ::: tgm.nn.encoder.roland
 
 ## Decoders
@@ -18,6 +19,8 @@
 ## Modules
 
 ::: tgm.nn.modules.edgebank
+::: tgm.nn.modules.aggregation
+::: tgm.nn.modules.mlp_mixer
 ::: tgm.nn.modules.time_encoding
 ::: tgm.nn.modules.attention
 ::: tgm.nn.modules.poptrack
