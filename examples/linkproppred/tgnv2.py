@@ -15,7 +15,7 @@ from tgm.constants import (
 )
 from tgm.data import DGData, DGDataLoader
 from tgm.hooks import DeduplicationHook, RecencyNeighborHook, RecipeRegistry
-from tgm.nn import LinkPredictor, TGNv2Memory
+from tgm.nn import LinkPredictor, MemoryUpdate, TGNv2Memory
 from tgm.nn.encoder.tgn import (
     EncodeIndexMessage,
     GraphAttentionEmbedding,
@@ -113,7 +113,12 @@ def train(
         loss += F.binary_cross_entropy_with_logits(neg_out, torch.zeros_like(neg_out))
 
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                raw_msg=batch.edge_x.float(),
+            )
         )
 
         loss.backward()
@@ -182,7 +187,12 @@ def eval(
             perf_list.append(evaluator.eval(input_dict)[METRIC_TGB_LINKPROPPRED])
 
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                raw_msg=batch.edge_x.float(),
+            )
         )
 
     return float(np.mean(perf_list))

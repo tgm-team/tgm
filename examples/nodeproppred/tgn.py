@@ -11,7 +11,7 @@ from tgm import DGraph
 from tgm.constants import METRIC_TGB_NODEPROPPRED, PADDED_NODE_ID
 from tgm.data import DGData, DGDataLoader
 from tgm.hooks import DeduplicationHook, HookManager, RecencyNeighborHook
-from tgm.nn import NodePredictor, TGNMemory
+from tgm.nn import MemoryUpdate, NodePredictor, TGNMemory
 from tgm.nn.encoder.tgn import (
     GraphAttentionEmbedding,
     IdentityMessage,
@@ -79,7 +79,12 @@ def train(
         # ingested into memory before predicting, matching TGB's process_edges.
         if has_edges:
             memory.update_state(
-                batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+                MemoryUpdate(
+                    src=batch.edge_src,
+                    dst=batch.edge_dst,
+                    t=batch.edge_time,
+                    raw_msg=batch.edge_x.float(),
+                )
             )
 
         if y_labels is not None:
@@ -150,7 +155,12 @@ def eval(
 
         if has_edges:
             memory.update_state(
-                batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+                MemoryUpdate(
+                    src=batch.edge_src,
+                    dst=batch.edge_dst,
+                    t=batch.edge_time,
+                    raw_msg=batch.edge_x.float(),
+                )
             )
 
         if y_labels is not None:

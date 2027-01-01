@@ -15,7 +15,7 @@ from tgm.constants import (
 )
 from tgm.data import DGData, DGDataLoader
 from tgm.hooks import RecencyNeighborHook, RecipeRegistry
-from tgm.nn import NCNPredictor, TGNMemory
+from tgm.nn import MemoryUpdate, NCNPredictor, TGNMemory
 from tgm.nn.encoder.tgn import (
     GraphAttentionEmbedding,
     IdentityMessage,
@@ -143,7 +143,12 @@ def train(
 
         # Update memory with ground-truth state.
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                raw_msg=batch.edge_x.float(),
+            )
         )
 
         loss.backward()
@@ -228,7 +233,12 @@ def eval(
 
         # Update memory with ground-truth state.
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, batch.edge_x.float()
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                raw_msg=batch.edge_x.float(),
+            )
         )
 
     return float(np.mean(perf_list))

@@ -1,5 +1,6 @@
 import torch
 
+from tgm.nn import MemoryUpdate
 from tgm.nn.encoder import CTAN, CTANMemory, LastAggregator
 
 
@@ -39,11 +40,13 @@ def test_ctan_last_aggre():
     z = encoder(z, last_update, edge_index, edge_time, edge_feat)
 
     memory.update_state(
-        src=edge_index[0],
-        pos_dst=edge_index[1],
-        t=edge_time,
-        src_emb=z[edge_index[0]],
-        pos_dst_emb=z[edge_index[1]],
+        MemoryUpdate(
+            src=edge_index[0],
+            dst=edge_index[1],
+            t=edge_time,
+            src_emb=z[edge_index[0]],
+            dst_emb=z[edge_index[1]],
+        )
     )
     memory.detach()
 

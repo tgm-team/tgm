@@ -1,6 +1,6 @@
 import torch
 
-from tgm.nn import TGNMemory
+from tgm.nn import MemoryUpdate, TGNMemory
 from tgm.nn.encoder.tgn import (
     EncodeIndexMessage,
     GraphAttentionEmbedding,
@@ -79,7 +79,14 @@ def test_tgn_mean_aggre():
     encoder.train()
     z, last_update = memory(n_id)
     z = encoder(z, last_update, edge_index, edge_time, edge_feat)
-    memory.update_state(edge_index[0], edge_index[1], edge_time, edge_feat.float())
+    memory.update_state(
+        MemoryUpdate(
+            src=edge_index[0],
+            dst=edge_index[1],
+            t=edge_time,
+            raw_msg=edge_feat.float(),
+        )
+    )
 
     memory.detach()
 
@@ -90,7 +97,14 @@ def test_tgn_mean_aggre():
     encoder.eval()
     z, last_update = memory(n_id)
     z = encoder(z, last_update, edge_index, edge_time, edge_feat)
-    memory.update_state(edge_index[0], edge_index[1], edge_time, edge_feat.float())
+    memory.update_state(
+        MemoryUpdate(
+            src=edge_index[0],
+            dst=edge_index[1],
+            t=edge_time,
+            raw_msg=edge_feat.float(),
+        )
+    )
     memory.detach()
 
     assert z.shape == (B, Z)
@@ -144,7 +158,11 @@ def test_tgnv2_memory():
     encoder.train()
     z, last_update = memory(n_id)
     z = encoder(z, last_update, edge_index, edge_time, edge_feat)
-    memory.update_state(edge_index[0], edge_index[1], edge_time, edge_feat)
+    memory.update_state(
+        MemoryUpdate(
+            src=edge_index[0], dst=edge_index[1], t=edge_time, raw_msg=edge_feat
+        )
+    )
     memory.detach()
 
     assert z.shape == (B, Z)
@@ -154,7 +172,11 @@ def test_tgnv2_memory():
     encoder.eval()
     z, last_update = memory(n_id)
     z = encoder(z, last_update, edge_index, edge_time, edge_feat)
-    memory.update_state(edge_index[0], edge_index[1], edge_time, edge_feat)
+    memory.update_state(
+        MemoryUpdate(
+            src=edge_index[0], dst=edge_index[1], t=edge_time, raw_msg=edge_feat
+        )
+    )
     memory.detach()
 
     assert z.shape == (B, Z)

@@ -16,7 +16,7 @@ from tgm.constants import (
 )
 from tgm.data import DGData, DGDataLoader
 from tgm.hooks import DeduplicationHook, RecencyNeighborHook, RecipeRegistry
-from tgm.nn import LinkPredictor
+from tgm.nn import LinkPredictor, MemoryUpdate
 from tgm.nn.encoder import CTAN, CTANMemory, LastAggregator
 from tgm.nn.modules import LearnableSumMerge
 from tgm.util.logging import enable_logging, log_gpu, log_latency, log_metric
@@ -113,7 +113,13 @@ def train(
 
         # Update memory with ground-truth state.
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, z[inv_src], z[inv_dst]
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                src_emb=z[inv_src],
+                dst_emb=z[inv_dst],
+            )
         )
 
         loss.backward()
@@ -185,7 +191,13 @@ def eval(
 
         # Update memory with ground-truth state.
         memory.update_state(
-            batch.edge_src, batch.edge_dst, batch.edge_time, z[inv_src], z[inv_dst]
+            MemoryUpdate(
+                src=batch.edge_src,
+                dst=batch.edge_dst,
+                t=batch.edge_time,
+                src_emb=z[inv_src],
+                dst_emb=z[inv_dst],
+            )
         )
 
     return float(np.mean(perf_list))

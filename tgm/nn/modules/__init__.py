@@ -1,3 +1,4 @@
+from .memory import MemoryModule, MemoryUpdate
 from .time_encoding import Time2Vec
 from .attention import TemporalAttention
 from .edgebank import EdgeBankPredictor
@@ -16,6 +17,8 @@ from .aggregation import (
 )
 
 __all__ = [
+    'MemoryModule',
+    'MemoryUpdate',
     'Time2Vec',
     'TemporalAttention',
     'EdgeBankPredictor',

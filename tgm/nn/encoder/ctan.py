@@ -1,11 +1,10 @@
-from typing import Tuple
-
 import torch
 import torch.nn as nn
 from torch_geometric.nn import AntiSymmetricConv, TransformerConv
-from torch_geometric.nn.inits import ones, zeros
 from torch_geometric.nn.models.tgn import TimeEncoder
 from torch_geometric.utils import scatter
+
+from ..modules.memory import MemoryModule, MemoryUpdate
 
 
 class CTAN(torch.nn.Module):
@@ -79,7 +78,7 @@ class CTAN(torch.nn.Module):
         return z
 
 
-class CTANMemory(torch.nn.Module):
+class CTANMemory(MemoryModule):
     """The CTAN Memory model.
 
     Args:
@@ -100,43 +99,22 @@ class CTANMemory(torch.nn.Module):
         aggr_module: nn.Module,
         init_time: int = 0,
     ) -> None:
-        super().__init__()
-
-        self.num_nodes = num_nodes
-        self.memory_dim = memory_dim
-        self.init_time = init_time
+        super().__init__(num_nodes, memory_dim, init_time=init_time)
         self.aggr_module = aggr_module
-
-        self.register_buffer('memory', torch.zeros(num_nodes, memory_dim))
-        self.register_buffer(
-            'last_update', torch.ones(self.num_nodes, dtype=torch.long) * init_time
-        )
-        self.register_buffer('_assoc', torch.empty(num_nodes, dtype=torch.long))
 
     def reset_parameters(self) -> None:
         if hasattr(self.aggr_module, 'reset_parameters'):
             self.aggr_module.reset_parameters()
         self.reset_state()
 
-    def reset_state(self) -> None:
-        zeros(self.memory)
-        ones(self.last_update)
-        self.last_update *= self.init_time
-
-    def detach(self) -> None:
-        self.memory.detach_()
-
-    def forward(self, n_id: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        return self.memory[n_id], self.last_update[n_id]
-
-    def update_state(
-        self,
-        src: torch.Tensor,
-        pos_dst: torch.Tensor,
-        t: torch.Tensor,
-        src_emb: torch.Tensor,
-        pos_dst_emb: torch.Tensor,
-    ) -> None:
+    def update_state(self, update: MemoryUpdate) -> None:
+        update.require('src_emb', 'dst_emb')
+        src = update.src
+        pos_dst = update.dst
+        t = update.t
+        src_emb = update.src_emb
+        pos_dst_emb = update.dst_emb
+        assert src_emb is not None and pos_dst_emb is not None
         idx = torch.cat([src, pos_dst], dim=0)
         _idx = idx.unique()
         self._assoc[_idx] = torch.arange(_idx.size(0), device=_idx.device)
